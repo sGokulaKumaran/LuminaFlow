@@ -1,0 +1,30 @@
+[package]
+name = "luminaflow"
+version = "0.1.0"
+edition = "2021"
+description = "LuminaFlow — local-first notes, tactical & strategic to-do, and hybrid AI desktop app"
+
+[lib]
+name = "luminaflow_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2.8"
+tauri-plugin-shell = "2.6"
+tauri-plugin-dialog = "2.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+keyring = { version = "3.6", features = ["windows-native"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+tracing = "0.1"
+reqwest = { version = "0.13", features = ["json", "stream", "rustls"] }
+futures-util = "0.3"
+zip = "9.9"
