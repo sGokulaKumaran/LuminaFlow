@@ -2,11 +2,11 @@ use chrono::NaiveDate;
 use luminaflow_lib::db::DbState;
 use luminaflow_lib::todos::{
     add_subtask_impl, compute_pace, create_strategic_goal_impl, create_task_impl,
-    delete_subtask_impl, delete_task_impl, get_strategic_goal_analytics_impl,
-    list_projects_impl, list_strategic_checkins_impl, list_strategic_goals_impl, list_tasks_impl,
-    log_strategic_checkin_impl, set_task_tags_impl, toggle_subtask_impl,
-    update_strategic_goal_impl, update_task_impl, CreateStrategicGoalInput, CreateTaskInput,
-    UpdateStrategicGoalInput, UpdateTaskInput,
+    delete_strategic_goal_impl, delete_subtask_impl, delete_task_impl,
+    get_strategic_goal_analytics_impl, list_projects_impl, list_strategic_checkins_impl,
+    list_strategic_goals_impl, list_tasks_impl, log_strategic_checkin_impl, set_task_tags_impl,
+    toggle_subtask_impl, update_strategic_goal_impl, update_task_impl, CreateStrategicGoalInput,
+    CreateTaskInput, UpdateStrategicGoalInput, UpdateTaskInput,
 };
 
 #[test]
@@ -197,4 +197,89 @@ fn strategic_analytics_and_pace_calculation() {
     assert_eq!(compute_pace(4, 4, start, end, mid).1, "ahead");
     assert_eq!(compute_pace(2, 4, start, end, mid).1, "on_track");
     assert_eq!(compute_pace(0, 4, start, end, mid).1, "behind");
+}
+
+#[test]
+fn review_regression_done_goal_swap_inbox_sync_and_smart_views() {
+    let db = DbState::open_in_memory().expect("in-memory db");
+    let conn = db.conn().expect("db conn");
+
+    let g1 = create_strategic_goal_impl(
+        &conn,
+        CreateStrategicGoalInput {
+            title: "Goal A".into(),
+            cadence: "weekly".into(),
+            target_count: 3,
+            ..Default::default()
+        },
+    )
+    .expect("create g1");
+    let g2 = create_strategic_goal_impl(
+        &conn,
+        CreateStrategicGoalInput {
+            title: "Goal B".into(),
+            cadence: "weekly".into(),
+            target_count: 3,
+            ..Default::default()
+        },
+    )
+    .expect("create g2");
+
+    // Create task already done linked to g1 with custom sort_order and non-UTC offset due_at
+    let task = create_task_impl(
+        &conn,
+        CreateTaskInput {
+            title: "Done task".into(),
+            status: Some("done".into()),
+            strategic_goal_id: Some(g1.id.clone()),
+            due_at: Some("2026-12-01T17:00:00+05:30".into()),
+            sort_order: Some(42),
+            ..Default::default()
+        },
+    )
+    .expect("create done task");
+    assert_eq!(task.sort_order, 42);
+    assert_eq!(task.due_at.as_deref(), Some("2026-12-01T11:30:00Z"));
+    assert_eq!(list_strategic_checkins_impl(&conn, &g1.id, 10).expect("c1").len(), 1);
+
+    // Swap strategic_goal_id while task stays done -> moves auto check-in from g1 to g2
+    let moved = update_task_impl(
+        &conn,
+        &task.id,
+        UpdateTaskInput {
+            strategic_goal_id: Some(Some(g2.id.clone())),
+            project_name: Some(Some("Work".into())),
+            ..Default::default()
+        },
+    )
+    .expect("swap goal and assign project");
+    assert!(!moved.is_inbox, "assigning project_name should auto-clear is_inbox");
+    assert!(list_strategic_checkins_impl(&conn, &g1.id, 10).expect("g1 cleared").is_empty());
+    assert_eq!(list_strategic_checkins_impl(&conn, &g2.id, 10).expect("g2 incremented").len(), 1);
+
+    // Smart views: upcoming, project, all
+    assert_eq!(list_tasks_impl(&conn, Some("upcoming"), None, true).expect("upcoming").len(), 1);
+    assert_eq!(list_tasks_impl(&conn, Some("project"), Some("Work"), true).expect("project").len(), 1);
+    assert_eq!(list_tasks_impl(&conn, Some("all"), None, true).expect("all").len(), 1);
+
+    // Delete strategic goal
+    delete_strategic_goal_impl(&conn, &g1.id).expect("delete g1");
+    assert_eq!(list_strategic_goals_impl(&conn, true).expect("remaining goals").len(), 1);
+
+    // Verify JSON `null` deserializes as `Some(None)` (clear) while omitted fields stay `None` (no-op)
+    let clear_input: UpdateTaskInput = serde_json::from_str(
+        r#"{"project_name": null, "due_at": null, "strategic_goal_id": null}"#,
+    )
+    .expect("deserialize double option nulls");
+    assert_eq!(clear_input.project_name, Some(None));
+    assert_eq!(clear_input.due_at, Some(None));
+    assert_eq!(clear_input.reminder_at, None);
+    assert_eq!(clear_input.strategic_goal_id, Some(None));
+
+    let cleared = update_task_impl(&conn, &task.id, clear_input).expect("clear fields via json null");
+    assert!(cleared.project_name.is_none());
+    assert!(cleared.is_inbox, "clearing project_name should restore is_inbox");
+    assert!(cleared.due_at.is_none());
+    assert!(cleared.strategic_goal_id.is_none());
+    assert!(list_strategic_checkins_impl(&conn, &g2.id, 10).expect("g2 cleared").is_empty());
 }

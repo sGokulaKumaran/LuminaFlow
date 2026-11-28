@@ -28,24 +28,21 @@
 ### T-001: Tactical & Strategic To-Do Backend (Rust + SQLite)
 - **Status:** `[x]` Done
 - **Depends On:** None
-- **Context Pointers:** `src-tauri/src/db/schema.sql` (L112-L175), `src-tauri/src/lib.rs`, `src-tauri/src/error.rs`, `src-tauri/src/todos/` (new)
+- **Context Pointers:** `src-tauri/src/db/schema.sql` (L112-L175), `src-tauri/src/lib.rs`, `src-tauri/src/todos/mod.rs`, `src-tauri/tests/todos_integration.rs`
 - **Functionality & Scope:**
-  - Implement Rust CRUD & query commands for `tasks` (Smart Views: `inbox`, `today`, `upcoming`, `all`, `project`; priorities `1..4`; `status` `todo`/`in_progress`/`done`; `due_at`, `reminder_at`, `strategic_goal_id`, `sort_order`).
-  - Implement `subtasks` CRUD (`add_subtask`, `toggle_subtask`, `delete_subtask`) and `task_tags` assignment (`set_task_tags`).
-  - Implement `strategic_goals` CRUD (`list_strategic_goals`, `create_strategic_goal`, `update_strategic_goal`, `delete_strategic_goal`) and `strategic_checkins` (`log_strategic_checkin`, `list_strategic_checkins`).
-  - Auto-increment `+1` check-in (`source = 'task_auto'`) when a linked tactical task transitions to `done` (idempotent via `idx_checkins_task_auto`), and remove/revert if unmarked from `done`.
-  - Implement analytics helper (`get_strategic_goal_analytics`) computing current period progress, period history buckets (Target vs. Actual), daily heatmap counts, and Pace Indicator (`on_track` / `ahead` / `behind`).
-  - Register all Tauri commands in `src-tauri/src/lib.rs`.
+  - Rust CRUD & Smart Views (`inbox`, `today`, `upcoming`, `project`, `all`) for `tasks`, `subtasks`, `task_tags`, `strategic_goals`, and `strategic_checkins`.
+  - Auto-increment `+1` check-in (`source = 'task_auto'`) on linked task completion, revert on unmark, and sync on `strategic_goal_id` swap.
+  - Strategic analytics (`get_strategic_goal_analytics`: period buckets, heatmap, pace `ahead`/`on_track`/`behind`).
 - **Acceptance Criteria:**
-  - `cargo test` passes in `src-tauri/` with unit & integration tests covering task CRUD, smart views, subtasks, tags, linked `strategic_goal_id` auto-increment, manual check-ins, and pace calculations.
-- **Notes:** Completed 2026-11-28 — implemented `src-tauri/src/todos/mod.rs`, registered 16 Tauri commands in `src-tauri/src/lib.rs`, added `src-tauri/tests/todos_integration.rs`; `cargo test` 19/19 passed.
+  - `cargo test` passes in `src-tauri/` with zero failures.
+- **Notes:** Completed & code-reviewed 2026-11-28 — 16 snake_case Tauri commands registered, atomic SQLite transactions, UTC `Z` normalization, `deserialize_double_option` for JSON `null` clearing; `cargo test` 20/20 passed.
 
 ### T-002: Tactical To-Do UI (Smart Views, List & Kanban)
 - **Status:** `[ ]` Pending
 - **Depends On:** T-001
 - **Context Pointers:** `src/App.tsx`, `src/lib/tauri.ts`, `src/lib/types.ts`, `src/stores/useTodoStore.ts` (new), `src/features/todo/` (new)
 - **Functionality & Scope:**
-  - Replace `workspace-todo` placeholder with Tactical/Strategic segmented switcher, Smart Views (`Inbox`, `Today`, `Upcoming`, `Projects`), Things 3-style expandable task rows, List & Kanban views, quick-add with priority/due/reminder/goal link.
+  - Replace `workspace-todo` placeholder with Tactical/Strategic segmented switcher, Smart Views (`Inbox`, `Today`, `Upcoming`, `Projects`), Things 3-style expandable task rows, List & Kanban views, quick-add with priority (`P1-P4`), due date, reminder time, tags, subtasks, and optional Strategic Goal link.
 - **Acceptance Criteria:**
   - `npm test` and `npm run build` pass with zero errors.
 - **Notes:**
@@ -55,7 +52,7 @@
 - **Depends On:** T-001, T-002
 - **Context Pointers:** `src/features/todo/StrategicDashboard.tsx` (new), `src/features/todo/charts/` (new)
 - **Functionality & Scope:**
-  - Build Strategic Goal cards (Weekly/Monthly/Quarterly/Yearly), manual `+1` check-in & editing, Period Progress Bar & Trend Line Chart (Target vs. Actual), GitHub-style Consistency Heatmap, and Pace Indicator badge.
+  - Build Strategic Goal cards (`weekly`/`monthly`/`quarterly`/`yearly`), manual `+1` check-in & editing, Period Progress Bar & Trend Line Chart (Target vs. Actual), GitHub-style Consistency Heatmap, and Pace Indicator badge (`Ahead` / `On Track` / `Behind`).
 - **Acceptance Criteria:**
   - `npm test` (including chart/heatmap data transform tests) and `npm run build` pass.
 - **Notes:**
@@ -66,7 +63,7 @@
 - **Context Pointers:** `src-tauri/src/lib.rs`, `src-tauri/src/notifications.rs` (new), `src-tauri/src/tray.rs` (new)
 - **Functionality & Scope:**
   - Register Windows System Tray (`Open LuminaFlow`, `Quick Add Task`, `Quit`) with close-to-tray behavior.
-  - Implement Rust `tokio::time::interval` scheduler for Tactical `reminder_at` + 15-min due-soon alerts, Strategic 3x/week digest, and Quiet Hours suppression.
+  - Implement Rust `tokio::time::interval` scheduler for Tactical `reminder_at` + 15-min due-soon alerts, Strategic 3x/week pace digest, and Quiet Hours suppression.
 - **Acceptance Criteria:**
   - `cargo test` with stubbed clock/notifier verifies all 4 notification rules.
 - **Notes:**
