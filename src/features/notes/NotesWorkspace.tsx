@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
@@ -14,17 +15,22 @@ import {
   Download,
   FilePlus,
   FileText,
-  FolderPlus,
   Hash,
+  MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import type { PageSummaryDto } from '../../lib/types';
+import type { PageOrderUpdate, PageSummaryDto } from '../../lib/types';
 import { useNotesStore } from '../../stores/useNotesStore';
+import { DeleteConfirmModal } from './DeleteConfirmModal';
+import { DeletedNotesModal } from './DeletedNotesModal';
 import { ExportModal } from './ExportModal';
+import { NoteContextMenu, type ContextMenuState } from './NoteContextMenu';
 import { TipTapEditor } from './TipTapEditor';
 
 interface PageTreeNode {
@@ -49,6 +55,13 @@ function buildPageTree(pages: PageSummaryDto[]): PageTreeNode[] {
   return roots;
 }
 
+function countDescendants(node: PageTreeNode): number {
+  return node.children.reduce(
+    (sum, child) => sum + 1 + countDescendants(child),
+    0,
+  );
+}
+
 function renderHighlightedSnippet(snippet: string) {
   if (!snippet) return null;
   const parts = snippet.split(/(\[[^\]]+\])/g);
@@ -67,10 +80,20 @@ function renderHighlightedSnippet(snippet: string) {
   });
 }
 
+function formatPageTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
 export function NotesWorkspace() {
   const notebooks = useNotesStore((s) => s.notebooks);
   const sectionsByNotebook = useNotesStore((s) => s.sectionsByNotebook);
   const pagesBySection = useNotesStore((s) => s.pagesBySection);
+  const expandedNotebookIds = useNotesStore((s) => s.expandedNotebookIds);
   const expandedPageIds = useNotesStore((s) => s.expandedPageIds);
   const activeNotebookId = useNotesStore((s) => s.activeNotebookId);
   const activeSectionId = useNotesStore((s) => s.activeSectionId);
@@ -84,18 +107,28 @@ export function NotesWorkspace() {
   const hydrated = useNotesStore((s) => s.hydrated);
   const saveStatus = useNotesStore((s) => s.saveStatus);
   const inlineAiNotice = useNotesStore((s) => s.inlineAiNotice);
+  const deletedNotes = useNotesStore((s) => s.deletedNotes);
 
   const hydrateNotes = useNotesStore((s) => s.hydrateNotes);
+  const toggleNotebookExpanded = useNotesStore(
+    (s) => s.toggleNotebookExpanded,
+  );
   const selectNotebook = useNotesStore((s) => s.selectNotebook);
   const selectSection = useNotesStore((s) => s.selectSection);
   const selectPage = useNotesStore((s) => s.selectPage);
   const createNotebook = useNotesStore((s) => s.createNotebook);
   const renameNotebook = useNotesStore((s) => s.renameNotebook);
-  const deleteNotebook = useNotesStore((s) => s.deleteNotebook);
+  const updateNotebookColor = useNotesStore((s) => s.updateNotebookColor);
   const createSection = useNotesStore((s) => s.createSection);
-  const deleteSection = useNotesStore((s) => s.deleteSection);
+  const renameSection = useNotesStore((s) => s.renameSection);
+  const updateSectionColor = useNotesStore((s) => s.updateSectionColor);
   const createPage = useNotesStore((s) => s.createPage);
-  const deletePage = useNotesStore((s) => s.deletePage);
+  const renamePage = useNotesStore((s) => s.renamePage);
+  const makeSubpage = useNotesStore((s) => s.makeSubpage);
+  const promoteSubpage = useNotesStore((s) => s.promoteSubpage);
+  const reorderNotebooks = useNotesStore((s) => s.reorderNotebooks);
+  const reorderSections = useNotesStore((s) => s.reorderSections);
+  const reorderPages = useNotesStore((s) => s.reorderPages);
   const togglePageExpanded = useNotesStore((s) => s.togglePageExpanded);
   const updateActivePageTitle = useNotesStore((s) => s.updateActivePageTitle);
   const schedulePageSave = useNotesStore((s) => s.schedulePageSave);
@@ -106,14 +139,41 @@ export function NotesWorkspace() {
   const triggerInlineAiAction = useNotesStore((s) => s.triggerInlineAiAction);
   const dismissInlineAiNotice = useNotesStore((s) => s.dismissInlineAiNotice);
   const openExportModal = useNotesStore((s) => s.openExportModal);
+  const requestDeleteConfirmation = useNotesStore(
+    (s) => s.requestDeleteConfirmation,
+  );
+  const openDeletedNotesModal = useNotesStore((s) => s.openDeletedNotesModal);
+
+  const [notebooksPaneCollapsed, setNotebooksPaneCollapsed] = useState(false);
+  const [pagesPaneCollapsed, setPagesPaneCollapsed] = useState(false);
+  const [notebooksWidth, setNotebooksWidth] = useState(224);
+  const [pagesWidth, setPagesWidth] = useState(256);
 
   const [creatingNotebook, setCreatingNotebook] = useState(false);
   const [newNotebookTitle, setNewNotebookTitle] = useState('');
-  const [renamingNotebookId, setRenamingNotebookId] = useState<string | null>(null);
+  const [renamingNotebookId, setRenamingNotebookId] = useState<string | null>(
+    null,
+  );
   const [renameNotebookTitle, setRenameNotebookTitle] = useState('');
 
-  const [creatingSection, setCreatingSection] = useState(false);
+  const [creatingSectionForNbId, setCreatingSectionForNbId] = useState<
+    string | null
+  >(null);
   const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [renamingSectionId, setRenamingSectionId] = useState<string | null>(
+    null,
+  );
+  const [renameSectionTitle, setRenameSectionTitle] = useState('');
+
+  const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
+  const [renamePageTitle, setRenamePageTitle] = useState('');
+
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [dragState, setDragState] = useState<{
+    kind: 'notebook' | 'section' | 'page';
+    id: string;
+    notebookId?: string;
+  } | null>(null);
 
   const [tagInput, setTagInput] = useState('');
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,11 +191,33 @@ export function NotesWorkspace() {
     };
   }, []);
 
-  const sections = activeNotebookId
-    ? sectionsByNotebook[activeNotebookId] ?? []
-    : [];
   const pages = activeSectionId ? pagesBySection[activeSectionId] ?? [] : [];
   const pageTree = useMemo(() => buildPageTree(pages), [pages]);
+  const deletedCount =
+    deletedNotes.notebooks.length +
+    deletedNotes.sections.length +
+    deletedNotes.pages.length;
+
+  const startResize = (
+    pane: 'notebooks' | 'pages',
+    startX: number,
+    initialWidth: number,
+  ) => {
+    const onMove = (e: MouseEvent) => {
+      const delta = e.clientX - startX;
+      if (pane === 'notebooks') {
+        setNotebooksWidth(Math.min(360, Math.max(176, initialWidth + delta)));
+      } else {
+        setPagesWidth(Math.min(420, Math.max(200, initialWidth + delta)));
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);
@@ -163,13 +245,34 @@ export function NotesWorkspace() {
     setRenameNotebookTitle('');
   };
 
-  const handleCreateSectionSubmit = async (e: FormEvent) => {
+  const handleCreateSectionSubmit = async (
+    e: FormEvent,
+    notebookId: string,
+  ) => {
     e.preventDefault();
     const trimmed = newSectionTitle.trim();
-    if (!trimmed || !activeNotebookId) return;
-    await createSection(activeNotebookId, trimmed);
+    if (!trimmed) return;
+    await createSection(notebookId, trimmed);
     setNewSectionTitle('');
-    setCreatingSection(false);
+    setCreatingSectionForNbId(null);
+  };
+
+  const handleRenameSectionSubmit = async (e: FormEvent, id: string) => {
+    e.preventDefault();
+    const trimmed = renameSectionTitle.trim();
+    if (!trimmed) return;
+    await renameSection(id, trimmed);
+    setRenamingSectionId(null);
+    setRenameSectionTitle('');
+  };
+
+  const handleRenamePageSubmit = async (e: FormEvent, id: string) => {
+    e.preventDefault();
+    const trimmed = renamePageTitle.trim();
+    if (!trimmed) return;
+    await renamePage(id, trimmed);
+    setRenamingPageId(null);
+    setRenamePageTitle('');
   };
 
   const handleAddTag = async () => {
@@ -195,18 +298,128 @@ export function NotesWorkspace() {
     );
   };
 
-  const renderPageNode = (node: PageTreeNode, depth = 0) => {
+  const handleNotebookDrop = async (targetId: string) => {
+    if (!dragState || dragState.kind !== 'notebook' || dragState.id === targetId)
+      return;
+    const ids = notebooks.map((n) => n.id);
+    const fromIdx = ids.indexOf(dragState.id);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, dragState.id);
+    setDragState(null);
+    await reorderNotebooks(ids);
+  };
+
+  const handleSectionDrop = async (notebookId: string, targetId: string) => {
+    if (
+      !dragState ||
+      dragState.kind !== 'section' ||
+      dragState.notebookId !== notebookId ||
+      dragState.id === targetId
+    ) {
+      return;
+    }
+    const secs = sectionsByNotebook[notebookId] ?? [];
+    const ids = secs.map((s) => s.id);
+    const fromIdx = ids.indexOf(dragState.id);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, dragState.id);
+    setDragState(null);
+    await reorderSections(notebookId, ids);
+  };
+
+  const handlePageDrop = async (
+    targetPage: PageSummaryDto,
+    e: DragEvent<HTMLDivElement>,
+  ) => {
+    e.preventDefault();
+    if (
+      !dragState ||
+      dragState.kind !== 'page' ||
+      dragState.id === targetPage.id ||
+      !activeSectionId
+    ) {
+      return;
+    }
+    const dragged = pages.find((p) => p.id === dragState.id);
+    if (!dragged) return;
+    const targetParent = targetPage.parent_page_id;
+    const siblings = pages.filter((p) => p.parent_page_id === targetParent && p.id !== dragged.id);
+    const targetIdx = siblings.findIndex((p) => p.id === targetPage.id);
+    const insertIdx = targetIdx === -1 ? siblings.length : targetIdx;
+    siblings.splice(insertIdx, 0, dragged);
+    const updates: PageOrderUpdate[] = siblings.map((p, idx) => ({
+      id: p.id,
+      parent_page_id: targetParent,
+      sort_order: idx,
+    }));
+    setDragState(null);
+    await reorderPages(activeSectionId, updates);
+  };
+
+  const renderPageNode = (
+    node: PageTreeNode,
+    depth = 0,
+    siblingIndex = 0,
+  ) => {
     const { page, children } = node;
     const isActive = page.id === activePageId;
     const hasChildren = children.length > 0;
     const isExpanded = Boolean(expandedPageIds[page.id]);
+    const descendantCount = countDescendants(node);
+    const canMakeSubpage = siblingIndex > 0 && depth < 2;
+    const canPromote = Boolean(page.parent_page_id);
+
+    if (renamingPageId === page.id) {
+      return (
+        <form
+          key={page.id}
+          onSubmit={(e) => void handleRenamePageSubmit(e, page.id)}
+          style={{ paddingLeft: `${depth * 16 + 8}px` }}
+          className="flex items-center gap-1 py-1 pr-1.5"
+        >
+          <input
+            type="text"
+            autoFocus
+            value={renamePageTitle}
+            onChange={(e) => setRenamePageTitle(e.target.value)}
+            onBlur={() => setRenamingPageId(null)}
+            className="min-w-0 flex-1 rounded border border-prism-cyan bg-surface px-1.5 py-0.5 text-xs text-ink focus:outline-none"
+          />
+          <button type="submit" className="rounded bg-prism-indigo p-0.5 text-white">
+            <Check size={12} strokeWidth={1.5} />
+          </button>
+        </form>
+      );
+    }
 
     return (
       <div key={page.id}>
         <div
+          draggable
+          onDragStart={() => setDragState({ kind: 'page', id: page.id })}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => void handlePageDrop(page, e)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setContextMenu({
+              kind: 'page',
+              id: page.id,
+              sectionId: page.section_id,
+              title: page.title || 'Untitled Page',
+              depth,
+              canMakeSubpage,
+              canPromote,
+              x: e.clientX,
+              y: e.clientY,
+            });
+          }}
           data-testid={`page-item-${page.id}`}
-          style={{ paddingLeft: `${depth * 14 + 6}px` }}
-          className={`group flex items-center gap-1 rounded-lg py-1.5 pr-1.5 text-xs transition-colors ${
+          style={{ paddingLeft: `${depth * 16 + 6}px` }}
+          className={`group relative flex items-center gap-1 rounded-lg py-1.5 pr-1.5 text-xs transition-colors ${
             isActive
               ? 'bg-elevated text-ink font-medium border border-strong'
               : 'text-ink-secondary hover:bg-elevated/60 hover:text-ink border border-transparent'
@@ -224,14 +437,14 @@ export function NotesWorkspace() {
               className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-ink-muted hover:text-ink"
             >
               {isExpanded ? (
-                <ChevronDown size={13} strokeWidth={1.5} />
+                <ChevronDown size={13} strokeWidth={1.75} />
               ) : (
-                <ChevronRight size={13} strokeWidth={1.5} />
+                <ChevronRight size={13} strokeWidth={1.75} />
               )}
             </button>
           ) : (
             <span className="w-4 shrink-0 flex items-center justify-center">
-              <FileText size={12} strokeWidth={1.5} className="text-ink-muted" />
+              <FileText size={11} strokeWidth={1.5} className="text-ink-muted/70" />
             </span>
           )}
 
@@ -243,17 +456,47 @@ export function NotesWorkspace() {
             {page.title || 'Untitled Page'}
           </button>
 
+          {hasChildren && !isExpanded && (
+            <span className="rounded bg-surface px-1 text-[10px] text-ink-muted">
+              {descendantCount}
+            </span>
+          )}
+
+          {depth < 2 && (
+            <button
+              type="button"
+              title="Add Subpage"
+              data-testid={`create-subpage-${page.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void createPage(page.section_id, page.id, 'Subpage');
+              }}
+              className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-prism-cyan"
+            >
+              <Plus size={12} strokeWidth={1.5} />
+            </button>
+          )}
           <button
             type="button"
-            title="Add Subpage"
-            data-testid={`create-subpage-${page.id}`}
+            title="Page Options"
             onClick={(e) => {
               e.stopPropagation();
-              void createPage(page.section_id, page.id, 'Subpage');
+              const rect = e.currentTarget.getBoundingClientRect();
+              setContextMenu({
+                kind: 'page',
+                id: page.id,
+                sectionId: page.section_id,
+                title: page.title || 'Untitled Page',
+                depth,
+                canMakeSubpage,
+                canPromote,
+                x: rect.right,
+                y: rect.bottom,
+              });
             }}
-            className="opacity-70 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-prism-cyan"
+            className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-ink"
           >
-            <Plus size={12} strokeWidth={1.5} />
+            <MoreHorizontal size={12} strokeWidth={1.5} />
           </button>
           <button
             type="button"
@@ -261,9 +504,17 @@ export function NotesWorkspace() {
             data-testid={`delete-page-${page.id}`}
             onClick={(e) => {
               e.stopPropagation();
-              void deletePage(page.id);
+              requestDeleteConfirmation({
+                kind: 'page',
+                id: page.id,
+                title: page.title || 'Untitled Page',
+                childSummary:
+                  descendantCount > 0
+                    ? `${descendantCount} subpage${descendantCount === 1 ? '' : 's'}`
+                    : undefined,
+              });
             }}
-            className="opacity-70 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-rose-400"
+            className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-rose-400"
           >
             <Trash2 size={12} strokeWidth={1.5} />
           </button>
@@ -271,7 +522,7 @@ export function NotesWorkspace() {
 
         {hasChildren && isExpanded && (
           <div className="mt-0.5 space-y-0.5">
-            {children.map((child) => renderPageNode(child, depth + 1))}
+            {children.map((child, idx) => renderPageNode(child, depth + 1, idx))}
           </div>
         )}
       </div>
@@ -286,375 +537,597 @@ export function NotesWorkspace() {
       data-testid="notes-workspace"
       className="flex h-full min-h-0 w-full overflow-hidden"
     >
-      {/* Pane 1: Notebooks & Tags Sidebar */}
-      <aside className="flex w-52 shrink-0 flex-col min-h-0 border-r border-subtle bg-surface">
-        <div className="flex items-center justify-between px-3 py-3 border-b border-subtle">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            Notebooks
-          </span>
-          <button
-            type="button"
-            title="New Notebook"
-            data-testid="create-notebook-btn"
-            onClick={() => setCreatingNotebook((prev) => !prev)}
-            className="rounded-md p-1 text-ink-secondary hover:bg-elevated hover:text-ink"
+      {/* Pane 1: OneNote-Style Notebooks & Nested Sections Tree */}
+      {!notebooksPaneCollapsed && (
+        <>
+          <aside
+            style={{ width: `${notebooksWidth}px` }}
+            className="flex shrink-0 flex-col min-h-0 bg-surface"
           >
-            <Plus size={14} strokeWidth={1.5} />
-          </button>
-        </div>
-
-        {creatingNotebook && (
-          <form
-            onSubmit={(e) => void handleCreateNotebookSubmit(e)}
-            className="border-b border-subtle p-2 flex items-center gap-1"
-          >
-            <input
-              type="text"
-              autoFocus
-              data-testid="new-notebook-input"
-              value={newNotebookTitle}
-              onChange={(e) => setNewNotebookTitle(e.target.value)}
-              placeholder="Notebook name..."
-              className="min-w-0 flex-1 rounded-md border border-strong bg-canvas px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
-            />
-            <button
-              type="submit"
-              data-testid="new-notebook-submit"
-              className="rounded-md bg-prism-indigo p-1 text-white"
-            >
-              <Check size={13} strokeWidth={1.5} />
-            </button>
-          </form>
-        )}
-
-        <div
-          data-testid="notebooks-list"
-          className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1"
-        >
-          {notebooks.map((nb) => {
-            const active = nb.id === activeNotebookId;
-            if (renamingNotebookId === nb.id) {
-              return (
-                <form
-                  key={nb.id}
-                  onSubmit={(e) => void handleRenameNotebookSubmit(e, nb.id)}
-                  className="flex items-center gap-1 px-1 py-0.5"
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    value={renameNotebookTitle}
-                    onChange={(e) => setRenameNotebookTitle(e.target.value)}
-                    className="min-w-0 flex-1 rounded border border-prism-cyan bg-canvas px-1.5 py-0.5 text-xs text-ink focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded bg-prism-indigo p-0.5 text-white"
-                  >
-                    <Check size={12} strokeWidth={1.5} />
-                  </button>
-                </form>
-              );
-            }
-            return (
-              <div
-                key={nb.id}
-                data-testid={`notebook-item-${nb.id}`}
-                className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-                  active
-                    ? 'bg-elevated text-ink font-medium'
-                    : 'text-ink-secondary hover:bg-elevated/60 hover:text-ink'
-                }`}
-              >
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: nb.color }}
-                />
-                <Book size={14} strokeWidth={1.5} className="shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => void selectNotebook(nb.id)}
-                  className="min-w-0 flex-1 truncate text-left"
-                >
-                  {nb.title}
-                </button>
-                <button
-                  type="button"
-                  title="Rename Notebook"
-                  data-testid={`rename-notebook-${nb.id}`}
-                  onClick={() => {
-                    setRenamingNotebookId(nb.id);
-                    setRenameNotebookTitle(nb.title);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:text-ink"
-                >
-                  <Pencil size={11} strokeWidth={1.5} />
-                </button>
-                {notebooks.length > 1 && (
-                  <button
-                    type="button"
-                    title="Delete Notebook"
-                    data-testid={`delete-notebook-${nb.id}`}
-                    onClick={() => void deleteNotebook(nb.id)}
-                    className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:text-rose-400"
-                  >
-                    <Trash2 size={11} strokeWidth={1.5} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Tags Filter */}
-        <div className="border-t border-subtle p-2.5">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-              Tags
-            </span>
-            {activeTagFilter && (
-              <button
-                type="button"
-                data-testid="clear-tag-filter-btn"
-                onClick={() => void setTagFilter(null)}
-                className="text-[11px] text-prism-cyan hover:underline"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-          <div
-            data-testid="tags-filter-list"
-            className="flex flex-wrap gap-1 max-h-28 overflow-y-auto"
-          >
-            {allTags.length === 0 ? (
-              <span className="text-[11px] text-ink-muted">No tags yet</span>
-            ) : (
-              allTags.map((tag) => {
-                const selected = activeTagFilter === tag.name;
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    data-testid={`tag-filter-${tag.name}`}
-                    onClick={() => void setTagFilter(tag.name)}
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors ${
-                      selected
-                        ? 'bg-prism-indigo text-white'
-                        : 'border border-subtle bg-canvas text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    <Hash size={10} strokeWidth={1.5} />
-                    <span>{tag.name}</span>
-                    <span className="opacity-65">{tag.page_count}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </aside>
-
-      {/* Pane 2: Sections, FTS5 Search & Collapsible Page Tree */}
-      <aside className="flex w-64 shrink-0 flex-col min-h-0 border-r border-subtle bg-canvas">
-        {/* Search Bar */}
-        <div className="border-b border-subtle p-2.5">
-          <div className="relative flex items-center">
-            <Search
-              size={14}
-              strokeWidth={1.5}
-              className="pointer-events-none absolute left-2.5 text-ink-muted"
-            />
-            <input
-              type="text"
-              data-testid="notes-search-input"
-              value={searchQuery}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="Search notes (FTS5)..."
-              className="w-full rounded-lg border border-subtle bg-surface py-1.5 pl-8 pr-7 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                data-testid="notes-search-clear"
-                aria-label="Clear search"
-                onClick={() => {
-                  setSearchQuery('');
-                  void executeSearch('');
-                }}
-                className="absolute right-2 text-ink-muted hover:text-ink"
-              >
-                <X size={13} strokeWidth={1.5} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {showingSearchResults ? (
-          <div
-            data-testid="notes-search-results"
-            className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5"
-          >
-            <div className="px-1 text-[11px] font-medium text-ink-muted">
-              {isSearching
-                ? 'Searching...'
-                : `${searchResults.length} result${searchResults.length === 1 ? '' : 's'}`}
-              {activeTagFilter ? ` for #${activeTagFilter}` : ''}
-            </div>
-            {searchResults.map((res) => (
-              <button
-                key={res.page_id}
-                type="button"
-                data-testid={`search-result-${res.page_id}`}
-                onClick={() =>
-                  void selectPage(res.page_id, {
-                    notebookId: res.notebook_id,
-                    sectionId: res.section_id,
-                  })
-                }
-                className={`w-full rounded-xl border p-2.5 text-left transition-colors ${
-                  res.page_id === activePageId
-                    ? 'border-prism-cyan bg-elevated'
-                    : 'border-subtle bg-surface hover:border-strong'
-                }`}
-              >
-                <div className="text-[10px] text-ink-muted truncate">
-                  {res.notebook_title} / {res.section_title}
-                </div>
-                <div className="mt-0.5 text-xs font-semibold text-ink truncate">
-                  {res.title}
-                </div>
-                {res.snippet && (
-                  <p className="mt-1 line-clamp-2 text-[11px] text-ink-secondary">
-                    {renderHighlightedSnippet(res.snippet)}
-                  </p>
-                )}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <>
-            {/* Sections */}
-            <div className="border-b border-subtle p-2.5">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                  Sections
-                </span>
-                <button
-                  type="button"
-                  title="New Section"
-                  data-testid="create-section-btn"
-                  disabled={!activeNotebookId}
-                  onClick={() => setCreatingSection((prev) => !prev)}
-                  className="rounded-md p-1 text-ink-secondary hover:bg-elevated hover:text-ink disabled:opacity-40"
-                >
-                  <FolderPlus size={14} strokeWidth={1.5} />
-                </button>
-              </div>
-
-              {creatingSection && (
-                <form
-                  onSubmit={(e) => void handleCreateSectionSubmit(e)}
-                  className="mb-2 flex items-center gap-1"
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    data-testid="new-section-input"
-                    value={newSectionTitle}
-                    onChange={(e) => setNewSectionTitle(e.target.value)}
-                    placeholder="Section name..."
-                    className="min-w-0 flex-1 rounded-md border border-strong bg-surface px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    data-testid="new-section-submit"
-                    className="rounded-md bg-prism-indigo p-1 text-white"
-                  >
-                    <Check size={13} strokeWidth={1.5} />
-                  </button>
-                </form>
-              )}
-
-              <div
-                data-testid="sections-list"
-                className="flex flex-wrap gap-1 max-h-24 overflow-y-auto"
-              >
-                {sections.map((sec) => {
-                  const active = sec.id === activeSectionId;
-                  return (
-                    <div
-                      key={sec.id}
-                      data-testid={`section-item-${sec.id}`}
-                      className={`group inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors ${
-                        active
-                          ? 'bg-prism-indigo/20 border border-prism-indigo/50 text-ink font-medium'
-                          : 'border border-subtle bg-surface text-ink-secondary hover:text-ink'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void selectSection(sec.id)}
-                        className="truncate max-w-[130px]"
-                      >
-                        {sec.title}
-                      </button>
-                      {sections.length > 1 && (
-                        <button
-                          type="button"
-                          title="Delete Section"
-                          data-testid={`delete-section-${sec.id}`}
-                          onClick={() => void deleteSection(sec.id)}
-                          className="opacity-0 group-hover:opacity-100 text-ink-muted hover:text-rose-400"
-                        >
-                          <X size={11} strokeWidth={1.5} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Collapsible Pages & Subpages Tree */}
-            <div className="flex items-center justify-between px-3 py-2 border-b border-subtle">
+            <div className="flex items-center justify-between px-3 py-2.5 border-b border-subtle">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                Pages
+                Notebooks
               </span>
-              <button
-                type="button"
-                title="New Page"
-                data-testid="create-page-btn"
-                disabled={!activeSectionId}
-                onClick={() =>
-                  activeSectionId &&
-                  void createPage(activeSectionId, null, 'Untitled Page')
-                }
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-elevated hover:text-ink disabled:opacity-40"
-              >
-                <FilePlus size={13} strokeWidth={1.5} />
-                <span>New</span>
-              </button>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title="New Notebook"
+                  data-testid="create-notebook-btn"
+                  onClick={() => setCreatingNotebook((prev) => !prev)}
+                  className="rounded-md p-1 text-ink-secondary hover:bg-elevated hover:text-ink"
+                >
+                  <Plus size={14} strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  title="Collapse Notebooks Pane"
+                  onClick={() => setNotebooksPaneCollapsed(true)}
+                  className="rounded-md p-1 text-ink-muted hover:bg-elevated hover:text-ink"
+                >
+                  <PanelLeftClose size={14} strokeWidth={1.5} />
+                </button>
+              </div>
             </div>
+
+            {creatingNotebook && (
+              <form
+                onSubmit={(e) => void handleCreateNotebookSubmit(e)}
+                className="border-b border-subtle p-2 flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="new-notebook-input"
+                  value={newNotebookTitle}
+                  onChange={(e) => setNewNotebookTitle(e.target.value)}
+                  placeholder="Notebook name..."
+                  className="min-w-0 flex-1 rounded-md border border-strong bg-canvas px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  data-testid="new-notebook-submit"
+                  className="rounded-md bg-prism-indigo p-1 text-white"
+                >
+                  <Check size={13} strokeWidth={1.5} />
+                </button>
+              </form>
+            )}
 
             <div
-              data-testid="pages-tree"
-              className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5"
+              data-testid="notebooks-list"
+              className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1"
             >
-              {pageTree.length === 0 ? (
-                <div className="px-2 py-4 text-center text-xs text-ink-muted">
-                  No pages in this section
+              {notebooks.map((nb) => {
+                const isNbActive = nb.id === activeNotebookId;
+                const isNbExpanded = Boolean(expandedNotebookIds[nb.id]);
+                const nbSections = sectionsByNotebook[nb.id] ?? [];
+
+                return (
+                  <div key={nb.id} className="space-y-0.5">
+                    {renamingNotebookId === nb.id ? (
+                      <form
+                        onSubmit={(e) =>
+                          void handleRenameNotebookSubmit(e, nb.id)
+                        }
+                        className="flex items-center gap-1 px-1 py-0.5"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameNotebookTitle}
+                          onChange={(e) =>
+                            setRenameNotebookTitle(e.target.value)
+                          }
+                          className="min-w-0 flex-1 rounded border border-prism-cyan bg-canvas px-1.5 py-0.5 text-xs text-ink focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="rounded bg-prism-indigo p-0.5 text-white"
+                        >
+                          <Check size={12} strokeWidth={1.5} />
+                        </button>
+                      </form>
+                    ) : (
+                      <div
+                        draggable
+                        onDragStart={() =>
+                          setDragState({ kind: 'notebook', id: nb.id })
+                        }
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => void handleNotebookDrop(nb.id)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setContextMenu({
+                            kind: 'notebook',
+                            id: nb.id,
+                            title: nb.title,
+                            color: nb.color,
+                            x: e.clientX,
+                            y: e.clientY,
+                          });
+                        }}
+                        data-testid={`notebook-item-${nb.id}`}
+                        className={`group flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-xs transition-colors ${
+                          isNbActive
+                            ? 'bg-elevated text-ink font-semibold'
+                            : 'text-ink-secondary hover:bg-elevated/60 hover:text-ink'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-label={
+                            isNbExpanded
+                              ? `Collapse ${nb.title}`
+                              : `Expand ${nb.title}`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void toggleNotebookExpanded(nb.id);
+                          }}
+                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-ink-muted hover:text-ink"
+                        >
+                          {isNbExpanded ? (
+                            <ChevronDown size={13} strokeWidth={1.75} />
+                          ) : (
+                            <ChevronRight size={13} strokeWidth={1.75} />
+                          )}
+                        </button>
+
+                        <Book
+                          size={14}
+                          strokeWidth={1.75}
+                          style={{ color: nb.color }}
+                          className="shrink-0"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => void selectNotebook(nb.id)}
+                          className="min-w-0 flex-1 truncate text-left"
+                        >
+                          {nb.title}
+                        </button>
+
+                        <button
+                          type="button"
+                          title="Rename Notebook"
+                          data-testid={`rename-notebook-${nb.id}`}
+                          onClick={() => {
+                            setRenamingNotebookId(nb.id);
+                            setRenameNotebookTitle(nb.title);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:text-ink"
+                        >
+                          <Pencil size={11} strokeWidth={1.5} />
+                        </button>
+                        {notebooks.length > 1 && (
+                          <button
+                            type="button"
+                            title="Delete Notebook"
+                            data-testid={`delete-notebook-${nb.id}`}
+                            onClick={() =>
+                              requestDeleteConfirmation({
+                                kind: 'notebook',
+                                id: nb.id,
+                                title: nb.title,
+                                childSummary:
+                                  nbSections.length > 0
+                                    ? `${nbSections.length} section${nbSections.length === 1 ? '' : 's'} and all pages inside`
+                                    : undefined,
+                              })
+                            }
+                            className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:text-rose-400"
+                          >
+                            <Trash2 size={11} strokeWidth={1.5} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Nested Sections inside Expanded Notebook */}
+                    {isNbExpanded && (
+                      <div
+                        data-testid={
+                          isNbActive
+                            ? 'sections-list'
+                            : `sections-list-${nb.id}`
+                        }
+                        className="ml-4 pl-2 border-l border-subtle space-y-0.5 py-0.5"
+                      >
+                        {nbSections.map((sec) => {
+                          const isSecActive = sec.id === activeSectionId;
+                          if (renamingSectionId === sec.id) {
+                            return (
+                              <form
+                                key={sec.id}
+                                onSubmit={(e) =>
+                                  void handleRenameSectionSubmit(e, sec.id)
+                                }
+                                className="flex items-center gap-1 px-1 py-0.5"
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={renameSectionTitle}
+                                  onChange={(e) =>
+                                    setRenameSectionTitle(e.target.value)
+                                  }
+                                  className="min-w-0 flex-1 rounded border border-prism-cyan bg-canvas px-1.5 py-0.5 text-xs text-ink focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  className="rounded bg-prism-indigo p-0.5 text-white"
+                                >
+                                  <Check size={12} strokeWidth={1.5} />
+                                </button>
+                              </form>
+                            );
+                          }
+                          return (
+                            <div
+                              key={sec.id}
+                              draggable
+                              onDragStart={() =>
+                                setDragState({
+                                  kind: 'section',
+                                  id: sec.id,
+                                  notebookId: nb.id,
+                                })
+                              }
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={() => void handleSectionDrop(nb.id, sec.id)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setContextMenu({
+                                  kind: 'section',
+                                  id: sec.id,
+                                  notebookId: nb.id,
+                                  title: sec.title,
+                                  color: sec.color,
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                });
+                              }}
+                              data-testid={`section-item-${sec.id}`}
+                              className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                                isSecActive
+                                  ? 'bg-elevated text-ink font-medium border border-strong'
+                                  : 'text-ink-secondary hover:bg-elevated/60 hover:text-ink border border-transparent'
+                              }`}
+                            >
+                              <span
+                                className="h-3.5 w-1 shrink-0 rounded-full"
+                                style={{ backgroundColor: sec.color }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void selectSection(sec.id, nb.id)}
+                                className="min-w-0 flex-1 truncate text-left"
+                              >
+                                {sec.title}
+                              </button>
+                              {nbSections.length > 1 && (
+                                <button
+                                  type="button"
+                                  title="Delete Section"
+                                  data-testid={`delete-section-${sec.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const secPages =
+                                      pagesBySection[sec.id]?.length ?? 0;
+                                    requestDeleteConfirmation({
+                                      kind: 'section',
+                                      id: sec.id,
+                                      title: sec.title,
+                                      childSummary:
+                                        secPages > 0
+                                          ? `${secPages} page${secPages === 1 ? '' : 's'} inside`
+                                          : 'all pages inside',
+                                    });
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 text-ink-muted hover:text-rose-400"
+                                >
+                                  <Trash2 size={11} strokeWidth={1.5} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {creatingSectionForNbId === nb.id ? (
+                          <form
+                            onSubmit={(e) =>
+                              void handleCreateSectionSubmit(e, nb.id)
+                            }
+                            className="flex items-center gap-1 pt-1"
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              data-testid="new-section-input"
+                              value={newSectionTitle}
+                              onChange={(e) =>
+                                setNewSectionTitle(e.target.value)
+                              }
+                              placeholder="Section name..."
+                              className="min-w-0 flex-1 rounded-md border border-strong bg-canvas px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              data-testid="new-section-submit"
+                              className="rounded-md bg-prism-indigo p-1 text-white"
+                            >
+                              <Check size={12} strokeWidth={1.5} />
+                            </button>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={
+                              isNbActive
+                                ? 'create-section-btn'
+                                : `create-section-btn-${nb.id}`
+                            }
+                            onClick={() => {
+                              setCreatingSectionForNbId(nb.id);
+                              setNewSectionTitle('');
+                            }}
+                            className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] text-ink-muted hover:bg-elevated/60 hover:text-ink"
+                          >
+                            <Plus size={12} strokeWidth={1.5} />
+                            <span>New Section</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Deleted Notes & Tags Footer */}
+            <div className="border-t border-subtle p-2.5 space-y-2.5">
+              <button
+                type="button"
+                data-testid="open-deleted-notes-btn"
+                onClick={() => void openDeletedNotesModal()}
+                className="flex w-full items-center justify-between rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-xs text-ink-secondary hover:border-strong hover:text-ink transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Trash2 size={13} strokeWidth={1.5} />
+                  <span>Deleted Notes</span>
+                </span>
+                {deletedCount > 0 && (
+                  <span
+                    data-testid="deleted-notes-count"
+                    className="rounded-full bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink"
+                  >
+                    {deletedCount}
+                  </span>
+                )}
+              </button>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Tags
+                  </span>
+                  {activeTagFilter && (
+                    <button
+                      type="button"
+                      data-testid="clear-tag-filter-btn"
+                      onClick={() => void setTagFilter(null)}
+                      className="text-[11px] text-prism-cyan hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
-              ) : (
-                pageTree.map((node) => renderPageNode(node, 0))
+                <div
+                  data-testid="tags-filter-list"
+                  className="flex flex-wrap gap-1 max-h-24 overflow-y-auto"
+                >
+                  {allTags.length === 0 ? (
+                    <span className="text-[11px] text-ink-muted">
+                      No tags yet
+                    </span>
+                  ) : (
+                    allTags.map((tag) => {
+                      const selected = activeTagFilter === tag.name;
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          data-testid={`tag-filter-${tag.name}`}
+                          onClick={() => void setTagFilter(tag.name)}
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors ${
+                            selected
+                              ? 'bg-prism-indigo text-white'
+                              : 'border border-subtle bg-canvas text-ink-secondary hover:text-ink'
+                          }`}
+                        >
+                          <Hash size={10} strokeWidth={1.5} />
+                          <span>{tag.name}</span>
+                          <span className="opacity-65">{tag.page_count}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          </aside>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onMouseDown={(e) =>
+              startResize('notebooks', e.clientX, notebooksWidth)
+            }
+            className="w-1 shrink-0 cursor-col-resize border-r border-subtle bg-transparent hover:bg-prism-cyan/40 transition-colors"
+          />
+        </>
+      )}
+
+      {/* Pane 2: OneNote-Style Pages & Subpages Panel */}
+      {!pagesPaneCollapsed && (
+        <>
+          <aside
+            style={{ width: `${pagesWidth}px` }}
+            className="flex shrink-0 flex-col min-h-0 bg-canvas"
+          >
+            {/* FTS5 Search Bar */}
+            <div className="border-b border-subtle p-2.5 space-y-2">
+              <div className="relative flex items-center">
+                <Search
+                  size={14}
+                  strokeWidth={1.5}
+                  className="pointer-events-none absolute left-2.5 text-ink-muted"
+                />
+                <input
+                  type="text"
+                  data-testid="notes-search-input"
+                  value={searchQuery}
+                  onChange={(e) => handleSearchChange(e.target.value)}
+                  placeholder="Search notes (FTS5)..."
+                  className="w-full rounded-lg border border-subtle bg-surface py-1.5 pl-8 pr-7 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    data-testid="notes-search-clear"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setSearchQuery('');
+                      void executeSearch('');
+                    }}
+                    className="absolute right-2 text-ink-muted hover:text-ink"
+                  >
+                    <X size={13} strokeWidth={1.5} />
+                  </button>
+                )}
+              </div>
+
+              {!showingSearchResults && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    title="Add Page"
+                    data-testid="create-page-btn"
+                    disabled={!activeSectionId}
+                    onClick={() =>
+                      activeSectionId &&
+                      void createPage(activeSectionId, null, 'Untitled Page')
+                    }
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:border-prism-cyan disabled:opacity-40 transition-colors"
+                  >
+                    <FilePlus size={13} strokeWidth={1.5} />
+                    <span>Add Page</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Collapse Pages Pane"
+                    onClick={() => setPagesPaneCollapsed(true)}
+                    className="rounded-lg border border-subtle bg-surface p-1.5 text-ink-muted hover:text-ink"
+                  >
+                    <PanelLeftClose size={13} strokeWidth={1.5} />
+                  </button>
+                </div>
               )}
             </div>
-          </>
-        )}
-      </aside>
+
+            {showingSearchResults ? (
+              <div
+                data-testid="notes-search-results"
+                className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5"
+              >
+                <div className="px-1 text-[11px] font-medium text-ink-muted">
+                  {isSearching
+                    ? 'Searching...'
+                    : `${searchResults.length} result${searchResults.length === 1 ? '' : 's'}`}
+                  {activeTagFilter ? ` for #${activeTagFilter}` : ''}
+                </div>
+                {searchResults.map((res) => (
+                  <button
+                    key={res.page_id}
+                    type="button"
+                    data-testid={`search-result-${res.page_id}`}
+                    onClick={() =>
+                      void selectPage(res.page_id, {
+                        notebookId: res.notebook_id,
+                        sectionId: res.section_id,
+                      })
+                    }
+                    className={`w-full rounded-xl border p-2.5 text-left transition-colors ${
+                      res.page_id === activePageId
+                        ? 'border-prism-cyan bg-elevated'
+                        : 'border-subtle bg-surface hover:border-strong'
+                    }`}
+                  >
+                    <div className="text-[10px] text-ink-muted truncate">
+                      {res.notebook_title} / {res.section_title}
+                    </div>
+                    <div className="mt-0.5 text-xs font-semibold text-ink truncate">
+                      {res.title}
+                    </div>
+                    {res.snippet && (
+                      <p className="mt-1 line-clamp-2 text-[11px] text-ink-secondary">
+                        {renderHighlightedSnippet(res.snippet)}
+                      </p>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div
+                data-testid="pages-tree"
+                className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5"
+              >
+                {pageTree.length === 0 ? (
+                  <div className="px-2 py-4 text-center text-xs text-ink-muted">
+                    No pages in this section
+                  </div>
+                ) : (
+                  pageTree.map((node, idx) => renderPageNode(node, 0, idx))
+                )}
+              </div>
+            )}
+          </aside>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onMouseDown={(e) => startResize('pages', e.clientX, pagesWidth)}
+            className="w-1 shrink-0 cursor-col-resize border-r border-subtle bg-transparent hover:bg-prism-cyan/40 transition-colors"
+          />
+        </>
+      )}
 
       {/* Pane 3: Active Page Header & TipTap Editor */}
       <div className="flex min-w-0 flex-1 flex-col min-h-0 bg-canvas p-5">
+        {(notebooksPaneCollapsed || pagesPaneCollapsed) && (
+          <div className="mb-2 flex items-center gap-2">
+            {notebooksPaneCollapsed && (
+              <button
+                type="button"
+                onClick={() => setNotebooksPaneCollapsed(false)}
+                className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface px-2 py-1 text-[11px] text-ink-secondary hover:text-ink"
+              >
+                <PanelLeftOpen size={12} strokeWidth={1.5} />
+                <span>Notebooks</span>
+              </button>
+            )}
+            {pagesPaneCollapsed && (
+              <button
+                type="button"
+                onClick={() => setPagesPaneCollapsed(false)}
+                className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface px-2 py-1 text-[11px] text-ink-secondary hover:text-ink"
+              >
+                <PanelLeftOpen size={12} strokeWidth={1.5} />
+                <span>Pages</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {activePage ? (
           <>
             <header className="mb-3 space-y-2 border-b border-subtle pb-3">
@@ -692,6 +1165,10 @@ export function NotesWorkspace() {
                 </div>
               </div>
 
+              <div className="text-[11px] text-ink-muted">
+                {formatPageTimestamp(activePage.updated_at || activePage.created_at)}
+              </div>
+
               {/* Page Tags Chip Editor */}
               <div
                 data-testid="page-tags-editor"
@@ -703,7 +1180,11 @@ export function NotesWorkspace() {
                     data-testid={`page-tag-chip-${tag}`}
                     className="inline-flex items-center gap-1 rounded-full border border-subtle bg-surface px-2 py-0.5 text-[11px] text-ink-secondary"
                   >
-                    <Hash size={10} strokeWidth={1.5} className="text-prism-cyan" />
+                    <Hash
+                      size={10}
+                      strokeWidth={1.5}
+                      className="text-prism-cyan"
+                    />
                     <span>{tag}</span>
                     <button
                       type="button"
@@ -776,6 +1257,67 @@ export function NotesWorkspace() {
       </div>
 
       <ExportModal />
+      <DeleteConfirmModal />
+      <DeletedNotesModal />
+      <NoteContextMenu
+        menu={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onRename={() => {
+          if (!contextMenu) return;
+          if (contextMenu.kind === 'notebook') {
+            setRenamingNotebookId(contextMenu.id);
+            setRenameNotebookTitle(contextMenu.title);
+          } else if (contextMenu.kind === 'section') {
+            setRenamingSectionId(contextMenu.id);
+            setRenameSectionTitle(contextMenu.title);
+          } else {
+            setRenamingPageId(contextMenu.id);
+            setRenamePageTitle(contextMenu.title);
+          }
+        }}
+        onColorChange={(color) => {
+          if (!contextMenu) return;
+          if (contextMenu.kind === 'notebook') {
+            void updateNotebookColor(contextMenu.id, color);
+          } else if (contextMenu.kind === 'section') {
+            void updateSectionColor(contextMenu.id, color);
+          }
+        }}
+        onNewSection={() => {
+          if (contextMenu?.kind === 'notebook') {
+            setCreatingSectionForNbId(contextMenu.id);
+            setNewSectionTitle('');
+          }
+        }}
+        onNewPage={() => {
+          if (contextMenu?.kind === 'section') {
+            void createPage(contextMenu.id, null, 'Untitled Page');
+          }
+        }}
+        onAddSubpage={() => {
+          if (contextMenu?.kind === 'page') {
+            void createPage(contextMenu.sectionId, contextMenu.id, 'Subpage');
+          }
+        }}
+        onMakeSubpage={() => {
+          if (contextMenu?.kind === 'page') {
+            void makeSubpage(contextMenu.id);
+          }
+        }}
+        onPromoteSubpage={() => {
+          if (contextMenu?.kind === 'page') {
+            void promoteSubpage(contextMenu.id);
+          }
+        }}
+        onDelete={() => {
+          if (!contextMenu) return;
+          requestDeleteConfirmation({
+            kind: contextMenu.kind,
+            id: contextMenu.id,
+            title: contextMenu.title,
+          });
+        }}
+      />
     </div>
   );
 }

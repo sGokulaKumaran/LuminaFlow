@@ -6,12 +6,23 @@ import {
   fallbackDeleteNotebook,
   fallbackDeletePage,
   fallbackDeleteSection,
+  fallbackEmptyDeletedNotes,
   fallbackExportNotes,
   fallbackGetPage,
   fallbackListAllTags,
+  fallbackListDeletedNotes,
   fallbackListNotebooks,
   fallbackListPages,
   fallbackListSections,
+  fallbackPermanentDeleteNotebook,
+  fallbackPermanentDeletePage,
+  fallbackPermanentDeleteSection,
+  fallbackReorderNotebooks,
+  fallbackReorderPages,
+  fallbackReorderSections,
+  fallbackRestoreNotebook,
+  fallbackRestorePage,
+  fallbackRestoreSection,
   fallbackSearchNotes,
   fallbackSetPageTags,
   fallbackUpdateNotebook,
@@ -25,6 +36,8 @@ import type {
   CreateNotebookInput,
   CreatePageInput,
   CreateSectionInput,
+  CreateTaskInput,
+  DeletedNotesDto,
   ExportNotesInput,
   ExportResultDto,
   InlineAiAction,
@@ -33,15 +46,34 @@ import type {
   NotebookDto,
   NoteSearchResultDto,
   PageDetailDto,
+  PageOrderUpdate,
   PageSummaryDto,
   PartialAppSettings,
+  ProjectSummaryDto,
   SearchNotesInput,
   SectionDto,
+  StrategicGoalDto,
+  SubtaskDto,
   TagDto,
+  TaskDto,
+  TaskView,
   UpdateNotebookInput,
   UpdatePageInput,
   UpdateSectionInput,
+  UpdateTaskInput,
 } from './types';
+import {
+  fallbackAddSubtask,
+  fallbackCreateTask,
+  fallbackDeleteSubtask,
+  fallbackDeleteTask,
+  fallbackListProjects,
+  fallbackListStrategicGoals,
+  fallbackListTasks,
+  fallbackSetTaskTags,
+  fallbackToggleSubtask,
+  fallbackUpdateTask,
+} from './todosFallback';
 
 const SETTINGS_STORAGE_KEY = 'luminaflow-settings';
 
@@ -268,6 +300,89 @@ export async function deletePage(id: string): Promise<void> {
   fallbackDeletePage(id);
 }
 
+export async function listDeletedNotes(): Promise<DeletedNotesDto> {
+  if (isTauriRuntime()) {
+    return invoke<DeletedNotesDto>('list_deleted_notes');
+  }
+  return fallbackListDeletedNotes();
+}
+
+export async function restoreNotebook(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('restore_notebook', { id });
+  }
+  fallbackRestoreNotebook(id);
+}
+
+export async function restoreSection(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('restore_section', { id });
+  }
+  fallbackRestoreSection(id);
+}
+
+export async function restorePage(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('restore_page', { id });
+  }
+  fallbackRestorePage(id);
+}
+
+export async function permanentDeleteNotebook(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('permanent_delete_notebook', { id });
+  }
+  fallbackPermanentDeleteNotebook(id);
+}
+
+export async function permanentDeleteSection(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('permanent_delete_section', { id });
+  }
+  fallbackPermanentDeleteSection(id);
+}
+
+export async function permanentDeletePage(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('permanent_delete_page', { id });
+  }
+  fallbackPermanentDeletePage(id);
+}
+
+export async function emptyDeletedNotes(): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('empty_deleted_notes');
+  }
+  fallbackEmptyDeletedNotes();
+}
+
+export async function reorderNotebooks(ordered_ids: string[]): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('reorder_notebooks', { ordered_ids });
+  }
+  fallbackReorderNotebooks(ordered_ids);
+}
+
+export async function reorderSections(
+  notebook_id: string,
+  ordered_ids: string[],
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('reorder_sections', { notebook_id, ordered_ids });
+  }
+  fallbackReorderSections(notebook_id, ordered_ids);
+}
+
+export async function reorderPages(
+  section_id: string,
+  updates: PageOrderUpdate[],
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('reorder_pages', { section_id, updates });
+  }
+  fallbackReorderPages(section_id, updates);
+}
+
 export async function setPageTags(
   page_id: string,
   tags: string[],
@@ -355,4 +470,110 @@ export async function runInlineAiAction(params: {
     }
     throw err;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Tactical & Strategic To-Do IPC Wrappers
+// ---------------------------------------------------------------------------
+
+export async function listTasks(
+  view: TaskView = 'all',
+  projectName?: string,
+  includeCompleted = true,
+): Promise<TaskDto[]> {
+  if (!isTauriRuntime()) {
+    return fallbackListTasks(view, projectName, includeCompleted);
+  }
+  return invoke<TaskDto[]>('list_tasks', {
+    view,
+    project_name: projectName ?? null,
+    include_completed: includeCompleted,
+  });
+}
+
+export async function createTask(input: CreateTaskInput): Promise<TaskDto> {
+  if (!isTauriRuntime()) {
+    return fallbackCreateTask(input);
+  }
+  return invoke<TaskDto>('create_task', { input });
+}
+
+export async function updateTask(
+  id: string,
+  input: UpdateTaskInput,
+): Promise<TaskDto> {
+  if (!isTauriRuntime()) {
+    return fallbackUpdateTask(id, input);
+  }
+  return invoke<TaskDto>('update_task', { id, input });
+}
+
+export async function deleteTask(id: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    fallbackDeleteTask(id);
+    return;
+  }
+  await invoke<void>('delete_task', { id });
+}
+
+export async function listProjects(): Promise<ProjectSummaryDto[]> {
+  if (!isTauriRuntime()) {
+    return fallbackListProjects();
+  }
+  return invoke<ProjectSummaryDto[]>('list_projects');
+}
+
+export async function addSubtask(
+  taskId: string,
+  title: string,
+): Promise<SubtaskDto> {
+  if (!isTauriRuntime()) {
+    return fallbackAddSubtask(taskId, title);
+  }
+  return invoke<SubtaskDto>('add_subtask', { task_id: taskId, title });
+}
+
+export async function toggleSubtask(
+  subtaskId: string,
+  isCompleted: boolean,
+): Promise<SubtaskDto> {
+  if (!isTauriRuntime()) {
+    return fallbackToggleSubtask(subtaskId, isCompleted);
+  }
+  return invoke<SubtaskDto>('toggle_subtask', {
+    subtask_id: subtaskId,
+    is_completed: isCompleted,
+  });
+}
+
+export async function deleteSubtask(subtaskId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    fallbackDeleteSubtask(subtaskId);
+    return;
+  }
+  await invoke<void>('delete_subtask', { subtask_id: subtaskId });
+}
+
+export async function setTaskTags(
+  taskId: string,
+  tagNames: string[],
+): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    return fallbackSetTaskTags(taskId, tagNames);
+  }
+  return invoke<string[]>('set_task_tags', {
+    task_id: taskId,
+    tag_names: tagNames,
+  });
+}
+
+export async function listStrategicGoals(
+  includeArchived = false,
+): Promise<StrategicGoalDto[]> {
+  if (!isTauriRuntime()) {
+    return fallbackListStrategicGoals(includeArchived);
+  }
+  return invoke<StrategicGoalDto[]>('list_strategic_goals', {
+    include_archived: includeArchived,
+  });
 }

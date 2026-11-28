@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS notebooks (
     color TEXT NOT NULL DEFAULT '#4F46E5',
     icon TEXT NOT NULL DEFAULT 'book',
     sort_order INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS sections (
     title TEXT NOT NULL,
     color TEXT NOT NULL DEFAULT '#22D3EE',
     sort_order INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS pages (
     plain_text TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     is_pinned INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

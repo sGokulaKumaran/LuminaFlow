@@ -2,11 +2,13 @@ import type {
   CreateNotebookInput,
   CreatePageInput,
   CreateSectionInput,
+  DeletedNotesDto,
   ExportNotesInput,
   ExportResultDto,
   NotebookDto,
   NoteSearchResultDto,
   PageDetailDto,
+  PageOrderUpdate,
   PageSummaryDto,
   SearchNotesInput,
   SectionDto,
@@ -35,13 +37,22 @@ interface FallbackPageRecord {
   plain_text: string;
   sort_order: number;
   is_pinned: boolean;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 }
 
+interface FallbackNotebookRecord extends NotebookDto {
+  deleted_at?: string | null;
+}
+
+interface FallbackSectionRecord extends SectionDto {
+  deleted_at?: string | null;
+}
+
 interface FallbackNotesStore {
-  notebooks: NotebookDto[];
-  sections: SectionDto[];
+  notebooks: FallbackNotebookRecord[];
+  sections: FallbackSectionRecord[];
   pages: FallbackPageRecord[];
   tags: FallbackTagRecord[];
   page_tags: Array<{ page_id: string; tag_id: string }>;
@@ -194,9 +205,9 @@ function toPageDetail(store: FallbackNotesStore, page: FallbackPageRecord): Page
 
 export function fallbackListNotebooks(): NotebookDto[] {
   const store = readStore();
-  return [...store.notebooks].sort(
-    (a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at),
-  );
+  return store.notebooks
+    .filter((n) => !n.deleted_at)
+    .sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at));
 }
 
 export function fallbackCreateNotebook(input: CreateNotebookInput): NotebookDto {
@@ -241,31 +252,32 @@ export function fallbackUpdateNotebook(input: UpdateNotebookInput): NotebookDto 
 
 export function fallbackDeleteNotebook(id: string): void {
   const store = readStore();
-  if (!store.notebooks.some((n) => n.id === id)) {
+  if (!store.notebooks.some((n) => n.id === id && !n.deleted_at)) {
     throw new Error(`Notebook '${id}' not found`);
   }
+  const now = nowIso();
   const sectionIds = new Set(
     store.sections.filter((s) => s.notebook_id === id).map((s) => s.id),
   );
-  const pageIds = new Set(
-    store.pages.filter((p) => sectionIds.has(p.section_id)).map((p) => p.id),
-  );
   writeStore({
     ...store,
-    notebooks: store.notebooks.filter((n) => n.id !== id),
-    sections: store.sections.filter((s) => s.notebook_id !== id),
-    pages: store.pages.filter((p) => !pageIds.has(p.id)),
-    page_tags: store.page_tags.filter((pt) => !pageIds.has(pt.page_id)),
+    notebooks: store.notebooks.map((n) => (n.id === id ? { ...n, deleted_at: now } : n)),
+    sections: store.sections.map((s) =>
+      s.notebook_id === id && !s.deleted_at ? { ...s, deleted_at: now } : s,
+    ),
+    pages: store.pages.map((p) =>
+      sectionIds.has(p.section_id) && !p.deleted_at ? { ...p, deleted_at: now } : p,
+    ),
   });
 }
 
 export function fallbackListSections(notebookId: string): SectionDto[] {
   const store = readStore();
-  if (!store.notebooks.some((n) => n.id === notebookId)) {
+  if (!store.notebooks.some((n) => n.id === notebookId && !n.deleted_at)) {
     throw new Error(`Notebook '${notebookId}' not found`);
   }
   return store.sections
-    .filter((s) => s.notebook_id === notebookId)
+    .filter((s) => s.notebook_id === notebookId && !s.deleted_at)
     .sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at));
 }
 
@@ -315,25 +327,27 @@ export function fallbackUpdateSection(input: UpdateSectionInput): SectionDto {
 
 export function fallbackDeleteSection(id: string): void {
   const store = readStore();
-  if (!store.sections.some((s) => s.id === id)) {
+  if (!store.sections.some((s) => s.id === id && !s.deleted_at)) {
     throw new Error(`Section '${id}' not found`);
   }
-  const pageIds = new Set(store.pages.filter((p) => p.section_id === id).map((p) => p.id));
+  const now = nowIso();
   writeStore({
     ...store,
-    sections: store.sections.filter((s) => s.id !== id),
-    pages: store.pages.filter((p) => p.section_id !== id),
-    page_tags: store.page_tags.filter((pt) => !pageIds.has(pt.page_id)),
+    sections: store.sections.map((s) => (s.id === id ? { ...s, deleted_at: now } : s)),
+    pages: store.pages.map((p) =>
+      p.section_id === id && !p.deleted_at ? { ...p, deleted_at: now } : p,
+    ),
   });
 }
 
 export function fallbackListPages(sectionId: string): PageSummaryDto[] {
   const store = readStore();
-  if (!store.sections.some((s) => s.id === sectionId)) {
+  const sec = store.sections.find((s) => s.id === sectionId && !s.deleted_at);
+  if (!sec || !store.notebooks.some((n) => n.id === sec.notebook_id && !n.deleted_at)) {
     throw new Error(`Section '${sectionId}' not found`);
   }
   return store.pages
-    .filter((p) => p.section_id === sectionId)
+    .filter((p) => p.section_id === sectionId && !p.deleted_at)
     .sort(
       (a, b) =>
         Number(b.is_pinned) - Number(a.is_pinned) ||
@@ -345,7 +359,7 @@ export function fallbackListPages(sectionId: string): PageSummaryDto[] {
 
 export function fallbackGetPage(id: string): PageDetailDto {
   const store = readStore();
-  const page = store.pages.find((p) => p.id === id);
+  const page = store.pages.find((p) => p.id === id && !p.deleted_at);
   if (!page) throw new Error(`Page '${id}' not found`);
   return toPageDetail(store, page);
 }
@@ -454,7 +468,7 @@ export function fallbackUpdatePage(input: UpdatePageInput): PageDetailDto {
 
 export function fallbackDeletePage(id: string): void {
   const store = readStore();
-  if (!store.pages.some((p) => p.id === id)) {
+  if (!store.pages.some((p) => p.id === id && !p.deleted_at)) {
     throw new Error(`Page '${id}' not found`);
   }
   const toDelete = new Set<string>([id]);
@@ -462,16 +476,16 @@ export function fallbackDeletePage(id: string): void {
   while (changed) {
     changed = false;
     for (const p of store.pages) {
-      if (p.parent_page_id && toDelete.has(p.parent_page_id) && !toDelete.has(p.id)) {
+      if (!p.deleted_at && p.parent_page_id && toDelete.has(p.parent_page_id) && !toDelete.has(p.id)) {
         toDelete.add(p.id);
         changed = true;
       }
     }
   }
+  const now = nowIso();
   writeStore({
     ...store,
-    pages: store.pages.filter((p) => !toDelete.has(p.id)),
-    page_tags: store.page_tags.filter((pt) => !toDelete.has(pt.page_id)),
+    pages: store.pages.map((p) => (toDelete.has(p.id) ? { ...p, deleted_at: now } : p)),
   });
 }
 
@@ -522,9 +536,19 @@ export function fallbackSetPageTags(pageId: string, tags: string[]): string[] {
 
 export function fallbackListAllTags(): TagDto[] {
   const store = readStore();
+  const activeSections = new Set(
+    store.sections
+      .filter((s) => !s.deleted_at && store.notebooks.some((n) => n.id === s.notebook_id && !n.deleted_at))
+      .map((s) => s.id),
+  );
+  const activePages = new Set(
+    store.pages.filter((p) => !p.deleted_at && activeSections.has(p.section_id)).map((p) => p.id),
+  );
   const counts = new Map<string, number>();
   for (const pt of store.page_tags) {
-    counts.set(pt.tag_id, (counts.get(pt.tag_id) ?? 0) + 1);
+    if (activePages.has(pt.page_id)) {
+      counts.set(pt.tag_id, (counts.get(pt.tag_id) ?? 0) + 1);
+    }
   }
   return store.tags
     .map((t) => ({
@@ -581,12 +605,13 @@ export function fallbackSearchNotes(input: SearchNotesInput): NoteSearchResultDt
     return [];
   }
 
-  const sectionById = new Map(store.sections.map((s) => [s.id, s]));
-  const notebookById = new Map(store.notebooks.map((n) => [n.id, n]));
+  const sectionById = new Map(store.sections.filter((s) => !s.deleted_at).map((s) => [s.id, s]));
+  const notebookById = new Map(store.notebooks.filter((n) => !n.deleted_at).map((n) => [n.id, n]));
 
   const results: NoteSearchResultDto[] = [];
 
   for (const page of store.pages) {
+    if (page.deleted_at) continue;
     const section = sectionById.get(page.section_id);
     if (!section) continue;
     const notebook = notebookById.get(section.notebook_id);
@@ -1010,4 +1035,233 @@ export function fallbackExportNotes(input: ExportNotesInput): ExportResultDto {
     });
   }
   return { content: out.join('\n\n'), saved_path: input.dest_path ?? null };
+}
+
+export function fallbackListDeletedNotes(): DeletedNotesDto {
+  const store = readStore();
+  const nbById = new Map(store.notebooks.map((n) => [n.id, n]));
+  const secById = new Map(store.sections.map((s) => [s.id, s]));
+  const pageById = new Map(store.pages.map((p) => [p.id, p]));
+
+  const notebooks = store.notebooks
+    .filter((n) => Boolean(n.deleted_at))
+    .map((n) => {
+      const secs = store.sections.filter((s) => s.notebook_id === n.id);
+      const secIds = new Set(secs.map((s) => s.id));
+      const pageCount = store.pages.filter((p) => secIds.has(p.section_id)).length;
+      return {
+        id: n.id,
+        title: n.title,
+        color: n.color,
+        section_count: secs.length,
+        page_count: pageCount,
+        deleted_at: n.deleted_at!,
+      };
+    })
+    .sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+
+  const sections = store.sections
+    .filter((s) => Boolean(s.deleted_at) && !nbById.get(s.notebook_id)?.deleted_at)
+    .map((s) => ({
+      id: s.id,
+      notebook_id: s.notebook_id,
+      notebook_title: nbById.get(s.notebook_id)?.title ?? 'Notebook',
+      title: s.title,
+      color: s.color,
+      page_count: store.pages.filter((p) => p.section_id === s.id).length,
+      deleted_at: s.deleted_at!,
+    }))
+    .sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+
+  const pages = store.pages
+    .filter((p) => {
+      if (!p.deleted_at) return false;
+      const sec = secById.get(p.section_id);
+      if (!sec || sec.deleted_at) return false;
+      const nb = nbById.get(sec.notebook_id);
+      if (!nb || nb.deleted_at) return false;
+      if (p.parent_page_id && pageById.get(p.parent_page_id)?.deleted_at) return false;
+      return true;
+    })
+    .map((p) => {
+      const sec = secById.get(p.section_id)!;
+      const nb = nbById.get(sec.notebook_id)!;
+      return {
+        id: p.id,
+        section_id: p.section_id,
+        section_title: sec.title,
+        notebook_id: nb.id,
+        notebook_title: nb.title,
+        parent_page_id: p.parent_page_id,
+        title: p.title,
+        child_count: store.pages.filter((c) => c.parent_page_id === p.id).length,
+        deleted_at: p.deleted_at!,
+      };
+    })
+    .sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+
+  return { notebooks, sections, pages };
+}
+
+export function fallbackRestoreNotebook(id: string): void {
+  const store = readStore();
+  if (!store.notebooks.some((n) => n.id === id && n.deleted_at)) {
+    throw new Error(`Deleted notebook '${id}' not found`);
+  }
+  const secIds = new Set(store.sections.filter((s) => s.notebook_id === id).map((s) => s.id));
+  writeStore({
+    ...store,
+    notebooks: store.notebooks.map((n) => (n.id === id ? { ...n, deleted_at: null } : n)),
+    sections: store.sections.map((s) => (s.notebook_id === id ? { ...s, deleted_at: null } : s)),
+    pages: store.pages.map((p) => (secIds.has(p.section_id) ? { ...p, deleted_at: null } : p)),
+  });
+}
+
+export function fallbackRestoreSection(id: string): void {
+  const store = readStore();
+  const sec = store.sections.find((s) => s.id === id && s.deleted_at);
+  if (!sec) throw new Error(`Deleted section '${id}' not found`);
+  writeStore({
+    ...store,
+    notebooks: store.notebooks.map((n) =>
+      n.id === sec.notebook_id ? { ...n, deleted_at: null } : n,
+    ),
+    sections: store.sections.map((s) => (s.id === id ? { ...s, deleted_at: null } : s)),
+    pages: store.pages.map((p) => (p.section_id === id ? { ...p, deleted_at: null } : p)),
+  });
+}
+
+export function fallbackRestorePage(id: string): void {
+  const store = readStore();
+  const page = store.pages.find((p) => p.id === id && p.deleted_at);
+  if (!page) throw new Error(`Deleted page '${id}' not found`);
+  const sec = store.sections.find((s) => s.id === page.section_id);
+  const nbId = sec?.notebook_id;
+  const toRestore = new Set<string>([id]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const p of store.pages) {
+      if (p.parent_page_id && toRestore.has(p.parent_page_id) && !toRestore.has(p.id)) {
+        toRestore.add(p.id);
+        changed = true;
+      }
+    }
+  }
+  const parentDeleted = Boolean(
+    page.parent_page_id && store.pages.find((p) => p.id === page.parent_page_id)?.deleted_at,
+  );
+  writeStore({
+    ...store,
+    notebooks: store.notebooks.map((n) => (n.id === nbId ? { ...n, deleted_at: null } : n)),
+    sections: store.sections.map((s) =>
+      s.id === page.section_id ? { ...s, deleted_at: null } : s,
+    ),
+    pages: store.pages.map((p) => {
+      if (!toRestore.has(p.id)) return p;
+      return {
+        ...p,
+        deleted_at: null,
+        parent_page_id: p.id === id && parentDeleted ? null : p.parent_page_id,
+      };
+    }),
+  });
+}
+
+export function fallbackPermanentDeleteNotebook(id: string): void {
+  const store = readStore();
+  const sectionIds = new Set(store.sections.filter((s) => s.notebook_id === id).map((s) => s.id));
+  const pageIds = new Set(store.pages.filter((p) => sectionIds.has(p.section_id)).map((p) => p.id));
+  writeStore({
+    ...store,
+    notebooks: store.notebooks.filter((n) => n.id !== id),
+    sections: store.sections.filter((s) => s.notebook_id !== id),
+    pages: store.pages.filter((p) => !pageIds.has(p.id)),
+    page_tags: store.page_tags.filter((pt) => !pageIds.has(pt.page_id)),
+  });
+}
+
+export function fallbackPermanentDeleteSection(id: string): void {
+  const store = readStore();
+  const pageIds = new Set(store.pages.filter((p) => p.section_id === id).map((p) => p.id));
+  writeStore({
+    ...store,
+    sections: store.sections.filter((s) => s.id !== id),
+    pages: store.pages.filter((p) => p.section_id !== id),
+    page_tags: store.page_tags.filter((pt) => !pageIds.has(pt.page_id)),
+  });
+}
+
+export function fallbackPermanentDeletePage(id: string): void {
+  const store = readStore();
+  const toDelete = new Set<string>([id]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const p of store.pages) {
+      if (p.parent_page_id && toDelete.has(p.parent_page_id) && !toDelete.has(p.id)) {
+        toDelete.add(p.id);
+        changed = true;
+      }
+    }
+  }
+  writeStore({
+    ...store,
+    pages: store.pages.filter((p) => !toDelete.has(p.id)),
+    page_tags: store.page_tags.filter((pt) => !toDelete.has(pt.page_id)),
+  });
+}
+
+export function fallbackEmptyDeletedNotes(): void {
+  const store = readStore();
+  const deletedPageIds = new Set(store.pages.filter((p) => p.deleted_at).map((p) => p.id));
+  writeStore({
+    ...store,
+    notebooks: store.notebooks.filter((n) => !n.deleted_at),
+    sections: store.sections.filter((s) => !s.deleted_at),
+    pages: store.pages.filter((p) => !p.deleted_at),
+    page_tags: store.page_tags.filter((pt) => !deletedPageIds.has(pt.page_id)),
+  });
+}
+
+export function fallbackReorderNotebooks(orderedIds: string[]): void {
+  const store = readStore();
+  const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+  writeStore({
+    ...store,
+    notebooks: store.notebooks.map((n) =>
+      orderMap.has(n.id) ? { ...n, sort_order: orderMap.get(n.id)! } : n,
+    ),
+  });
+}
+
+export function fallbackReorderSections(notebookId: string, orderedIds: string[]): void {
+  const store = readStore();
+  const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+  writeStore({
+    ...store,
+    sections: store.sections.map((s) =>
+      s.notebook_id === notebookId && orderMap.has(s.id)
+        ? { ...s, sort_order: orderMap.get(s.id)! }
+        : s,
+    ),
+  });
+}
+
+export function fallbackReorderPages(sectionId: string, updates: PageOrderUpdate[]): void {
+  const store = readStore();
+  const updateMap = new Map(updates.map((u) => [u.id, u]));
+  writeStore({
+    ...store,
+    pages: store.pages.map((p) => {
+      if (p.section_id !== sectionId) return p;
+      const u = updateMap.get(p.id);
+      if (!u) return p;
+      return {
+        ...p,
+        parent_page_id: u.parent_page_id,
+        sort_order: u.sort_order,
+      };
+    }),
+  });
 }

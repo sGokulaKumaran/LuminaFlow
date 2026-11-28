@@ -6,13 +6,24 @@ import {
   deleteNotebook,
   deletePage,
   deleteSection,
+  emptyDeletedNotes,
   exportNotes,
   getPage,
   listAllTags,
+  listDeletedNotes,
   listNotebooks,
   listPages,
   listSections,
+  permanentDeleteNotebook,
+  permanentDeletePage,
+  permanentDeleteSection,
+  reorderNotebooks,
+  reorderPages,
+  reorderSections,
   resetFallbackNotes,
+  restoreNotebook,
+  restorePage,
+  restoreSection,
   runInlineAiAction,
   searchNotes,
   setPageTags,
@@ -21,6 +32,8 @@ import {
   updateSection,
 } from '../lib/tauri';
 import type {
+  DeleteConfirmTarget,
+  DeletedNotesDto,
   ExportFormat,
   ExportResultDto,
   ExportScope,
@@ -29,6 +42,7 @@ import type {
   NotebookDto,
   NoteSearchResultDto,
   PageDetailDto,
+  PageOrderUpdate,
   PageSummaryDto,
   SectionDto,
   TagDto,
@@ -56,6 +70,7 @@ export interface NotesStateSnapshot {
   notebooks: NotebookDto[];
   sectionsByNotebook: Record<string, SectionDto[]>;
   pagesBySection: Record<string, PageSummaryDto[]>;
+  expandedNotebookIds: Record<string, boolean>;
   expandedPageIds: Record<string, boolean>;
   activeNotebookId: string | null;
   activeSectionId: string | null;
@@ -74,18 +89,23 @@ export interface NotesStateSnapshot {
   exportModalOpen: boolean;
   lastExportResult: ExportResultDto | null;
   pendingSavePayload: PendingSavePayload | null;
+  deletedNotes: DeletedNotesDto;
+  deletedNotesModalOpen: boolean;
+  deleteConfirmTarget: DeleteConfirmTarget | null;
 }
 
 export interface NotesStore extends NotesStateSnapshot {
   hydrateNotes: () => Promise<void>;
+  toggleNotebookExpanded: (notebookId: string) => Promise<void>;
   selectNotebook: (notebookId: string) => Promise<void>;
-  selectSection: (sectionId: string) => Promise<void>;
+  selectSection: (sectionId: string, notebookId?: string) => Promise<void>;
   selectPage: (
     pageId: string,
     context?: { notebookId?: string; sectionId?: string },
   ) => Promise<void>;
   createNotebook: (title: string, color?: string) => Promise<NotebookDto>;
   renameNotebook: (id: string, title: string) => Promise<NotebookDto>;
+  updateNotebookColor: (id: string, color: string) => Promise<NotebookDto>;
   deleteNotebook: (id: string) => Promise<void>;
   createSection: (
     notebookId: string,
@@ -93,13 +113,20 @@ export interface NotesStore extends NotesStateSnapshot {
     color?: string,
   ) => Promise<SectionDto>;
   renameSection: (id: string, title: string) => Promise<SectionDto>;
+  updateSectionColor: (id: string, color: string) => Promise<SectionDto>;
   deleteSection: (id: string) => Promise<void>;
   createPage: (
     sectionId: string,
     parentPageId?: string | null,
     title?: string,
   ) => Promise<PageDetailDto>;
+  renamePage: (id: string, title: string) => Promise<void>;
   deletePage: (id: string) => Promise<void>;
+  makeSubpage: (pageId: string) => Promise<void>;
+  promoteSubpage: (pageId: string) => Promise<void>;
+  reorderNotebooks: (orderedIds: string[]) => Promise<void>;
+  reorderSections: (notebookId: string, orderedIds: string[]) => Promise<void>;
+  reorderPages: (sectionId: string, updates: PageOrderUpdate[]) => Promise<void>;
   togglePageExpanded: (pageId: string) => void;
   setPageExpanded: (pageId: string, expanded: boolean) => void;
   updateActivePageTitle: (title: string) => void;
@@ -126,6 +153,14 @@ export interface NotesStore extends NotesStateSnapshot {
   dismissInlineAiNotice: () => void;
   openExportModal: () => Promise<void>;
   closeExportModal: () => void;
+  requestDeleteConfirmation: (target: DeleteConfirmTarget) => void;
+  cancelDeleteConfirmation: () => void;
+  confirmDelete: () => Promise<void>;
+  refreshDeletedNotes: () => Promise<void>;
+  openDeletedNotesModal: () => Promise<void>;
+  closeDeletedNotesModal: () => void;
+  restoreDeletedItem: (kind: 'notebook' | 'section' | 'page', id: string) => Promise<void>;
+  emptyDeletedNotes: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -142,6 +177,7 @@ export const INITIAL_NOTES_STATE: NotesStateSnapshot = {
   notebooks: [],
   sectionsByNotebook: {},
   pagesBySection: {},
+  expandedNotebookIds: {},
   expandedPageIds: {},
   activeNotebookId: null,
   activeSectionId: null,
@@ -160,6 +196,9 @@ export const INITIAL_NOTES_STATE: NotesStateSnapshot = {
   exportModalOpen: false,
   lastExportResult: null,
   pendingSavePayload: null,
+  deletedNotes: { notebooks: [], sections: [], pages: [] },
+  deletedNotesModalOpen: false,
+  deleteConfirmTarget: null,
 };
 
 function expandAncestorsForPage(
@@ -226,11 +265,13 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
           notebooks,
           sectionsByNotebook: { [nb.id]: [sec] },
           pagesBySection: { [sec.id]: [toSummary(page)] },
+          expandedNotebookIds: { [nb.id]: true },
           activeNotebookId: nb.id,
           activeSectionId: sec.id,
           activePageId: page.id,
           activePage: page,
           allTags,
+          deletedNotes: await listDeletedNotes(),
           isLoading: false,
           hydrated: true,
         });
@@ -252,6 +293,8 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         }
       }
 
+      const deletedNotes = await listDeletedNotes();
+
       set((state) => ({
         notebooks,
         sectionsByNotebook: {
@@ -261,6 +304,10 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         pagesBySection: activeSectionId
           ? { ...state.pagesBySection, [activeSectionId]: pages }
           : state.pagesBySection,
+        expandedNotebookIds: {
+          ...state.expandedNotebookIds,
+          [activeNotebookId]: true,
+        },
         expandedPageIds: activePageId
           ? expandAncestorsForPage(activePageId, pages, state.expandedPageIds)
           : state.expandedPageIds,
@@ -269,6 +316,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         activePageId,
         activePage,
         allTags,
+        deletedNotes,
         isLoading: false,
         hydrated: true,
       }));
@@ -277,9 +325,37 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     }
   },
 
+  toggleNotebookExpanded: async (notebookId) => {
+    const currentlyExpanded = Boolean(get().expandedNotebookIds[notebookId]);
+    const nextExpanded = !currentlyExpanded;
+    set((state) => ({
+      expandedNotebookIds: {
+        ...state.expandedNotebookIds,
+        [notebookId]: nextExpanded,
+      },
+    }));
+    if (nextExpanded && !get().sectionsByNotebook[notebookId]) {
+      try {
+        const sections = await listSections(notebookId);
+        set((state) => ({
+          sectionsByNotebook: {
+            ...state.sectionsByNotebook,
+            [notebookId]: sections,
+          },
+        }));
+      } catch (err) {
+        set({ error: getErrorMessage(err) });
+      }
+    }
+  },
+
   selectNotebook: async (notebookId) => {
     await get().flushPendingSave();
-    set({ activeNotebookId: notebookId, error: null });
+    set((state) => ({
+      activeNotebookId: notebookId,
+      expandedNotebookIds: { ...state.expandedNotebookIds, [notebookId]: true },
+      error: null,
+    }));
     try {
       const sections = await listSections(notebookId);
       const nextSectionId = sections[0]?.id ?? null;
@@ -312,9 +388,17 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     }
   },
 
-  selectSection: async (sectionId) => {
+  selectSection: async (sectionId, notebookId) => {
     await get().flushPendingSave();
-    set({ activeSectionId: sectionId, error: null });
+    const targetNbId = notebookId ?? get().activeNotebookId;
+    set((state) => ({
+      activeNotebookId: targetNbId,
+      activeSectionId: sectionId,
+      expandedNotebookIds: targetNbId
+        ? { ...state.expandedNotebookIds, [targetNbId]: true }
+        : state.expandedNotebookIds,
+      error: null,
+    }));
     try {
       const pages = await listPages(sectionId);
       let activePage: PageDetailDto | null = null;
@@ -398,6 +482,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
       notebooks: [...state.notebooks, nb],
       sectionsByNotebook: { ...state.sectionsByNotebook, [nb.id]: [sec] },
       pagesBySection: { ...state.pagesBySection, [sec.id]: [toSummary(page)] },
+      expandedNotebookIds: { ...state.expandedNotebookIds, [nb.id]: true },
       activeNotebookId: nb.id,
       activeSectionId: sec.id,
       activePageId: page.id,
@@ -409,6 +494,14 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
 
   renameNotebook: async (id, title) => {
     const updated = await updateNotebook({ id, title });
+    set((state) => ({
+      notebooks: state.notebooks.map((nb) => (nb.id === id ? updated : nb)),
+    }));
+    return updated;
+  },
+
+  updateNotebookColor: async (id, color) => {
+    const updated = await updateNotebook({ id, color });
     set((state) => ({
       notebooks: state.notebooks.map((nb) => (nb.id === id ? updated : nb)),
     }));
@@ -437,8 +530,11 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         });
       }
     }
-    const allTags = await listAllTags();
-    set({ allTags });
+    const [allTags, deletedNotes] = await Promise.all([
+      listAllTags(),
+      listDeletedNotes(),
+    ]);
+    set({ allTags, deletedNotes });
     if (get().searchQuery.trim() || get().activeTagFilter) {
       await get().executeSearch();
     }
@@ -460,6 +556,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         ...state.pagesBySection,
         [sec.id]: [toSummary(page)],
       },
+      expandedNotebookIds: { ...state.expandedNotebookIds, [notebookId]: true },
       activeNotebookId: notebookId,
       activeSectionId: sec.id,
       activePageId: page.id,
@@ -482,26 +579,45 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     return updated;
   },
 
+  updateSectionColor: async (id, color) => {
+    const updated = await updateSection({ id, color });
+    set((state) => ({
+      sectionsByNotebook: {
+        ...state.sectionsByNotebook,
+        [updated.notebook_id]: (
+          state.sectionsByNotebook[updated.notebook_id] ?? []
+        ).map((s) => (s.id === id ? updated : s)),
+      },
+    }));
+    return updated;
+  },
+
   deleteSection: async (id) => {
     await get().flushPendingSave();
-    const activeNb = get().activeNotebookId;
+    let ownerNbId: string | null = null;
+    for (const [nbId, secs] of Object.entries(get().sectionsByNotebook)) {
+      if (secs.some((s) => s.id === id)) {
+        ownerNbId = nbId;
+        break;
+      }
+    }
     await deleteSection(id);
-    if (activeNb) {
-      const nextSections = (get().sectionsByNotebook[activeNb] ?? []).filter(
+    if (ownerNbId) {
+      const nextSections = (get().sectionsByNotebook[ownerNbId] ?? []).filter(
         (s) => s.id !== id,
       );
       const { [id]: _removedPages, ...restPages } = get().pagesBySection;
       set((state) => ({
         sectionsByNotebook: {
           ...state.sectionsByNotebook,
-          [activeNb]: nextSections,
+          [ownerNbId!]: nextSections,
         },
         pagesBySection: restPages,
       }));
       if (get().activeSectionId === id) {
         const nextSec = nextSections[0];
         if (nextSec) {
-          await get().selectSection(nextSec.id);
+          await get().selectSection(nextSec.id, ownerNbId);
         } else {
           set({
             activeSectionId: null,
@@ -511,8 +627,11 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         }
       }
     }
-    const allTags = await listAllTags();
-    set({ allTags });
+    const [allTags, deletedNotes] = await Promise.all([
+      listAllTags(),
+      listDeletedNotes(),
+    ]);
+    set({ allTags, deletedNotes });
     if (get().searchQuery.trim() || get().activeTagFilter) {
       await get().executeSearch();
     }
@@ -572,11 +691,121 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
       }
     }
 
-    const allTags = await listAllTags();
-    set({ allTags });
+    const [allTags, deletedNotes] = await Promise.all([
+      listAllTags(),
+      listDeletedNotes(),
+    ]);
+    set({ allTags, deletedNotes });
     if (get().searchQuery.trim() || get().activeTagFilter) {
       await get().executeSearch();
     }
+  },
+
+  renamePage: async (id, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const updated = await updatePage({ id, title: trimmed });
+    set((state) => ({
+      pagesBySection: {
+        ...state.pagesBySection,
+        [updated.section_id]: (
+          state.pagesBySection[updated.section_id] ?? []
+        ).map((p) => (p.id === id ? toSummary(updated) : p)),
+      },
+      activePage:
+        state.activePage?.id === id ? updated : state.activePage,
+    }));
+  },
+
+  makeSubpage: async (pageId) => {
+    const sectionId = get().activeSectionId;
+    if (!sectionId) return;
+    const pages = get().pagesBySection[sectionId] ?? [];
+    const target = pages.find((p) => p.id === pageId);
+    if (!target) return;
+    const siblings = pages.filter((p) => p.parent_page_id === target.parent_page_id);
+    const idx = siblings.findIndex((p) => p.id === pageId);
+    if (idx <= 0) return;
+    const newParent = siblings[idx - 1];
+    try {
+      await updatePage({ id: pageId, parent_page_id: newParent.id });
+      const refreshed = await listPages(sectionId);
+      set((state) => ({
+        pagesBySection: { ...state.pagesBySection, [sectionId]: refreshed },
+        expandedPageIds: { ...state.expandedPageIds, [newParent.id]: true },
+        activePage:
+          state.activePage?.id === pageId
+            ? { ...state.activePage, parent_page_id: newParent.id }
+            : state.activePage,
+      }));
+    } catch (err) {
+      set({ error: getErrorMessage(err) });
+    }
+  },
+
+  promoteSubpage: async (pageId) => {
+    const sectionId = get().activeSectionId;
+    if (!sectionId) return;
+    const pages = get().pagesBySection[sectionId] ?? [];
+    const target = pages.find((p) => p.id === pageId);
+    if (!target || !target.parent_page_id) return;
+    const parent = pages.find((p) => p.id === target.parent_page_id);
+    const nextParentId = parent?.parent_page_id ?? null;
+    try {
+      await updatePage({
+        id: pageId,
+        parent_page_id: nextParentId,
+        clear_parent: nextParentId === null,
+      });
+      const refreshed = await listPages(sectionId);
+      set((state) => ({
+        pagesBySection: { ...state.pagesBySection, [sectionId]: refreshed },
+        activePage:
+          state.activePage?.id === pageId
+            ? { ...state.activePage, parent_page_id: nextParentId }
+            : state.activePage,
+      }));
+    } catch (err) {
+      set({ error: getErrorMessage(err) });
+    }
+  },
+
+  reorderNotebooks: async (orderedIds) => {
+    const byId = new Map(get().notebooks.map((n) => [n.id, n]));
+    const reordered = orderedIds
+      .map((id, idx) => {
+        const nb = byId.get(id);
+        return nb ? { ...nb, sort_order: idx } : null;
+      })
+      .filter((n): n is NotebookDto => n !== null);
+    set({ notebooks: reordered });
+    await reorderNotebooks(orderedIds);
+  },
+
+  reorderSections: async (notebookId, orderedIds) => {
+    const current = get().sectionsByNotebook[notebookId] ?? [];
+    const byId = new Map(current.map((s) => [s.id, s]));
+    const reordered = orderedIds
+      .map((id, idx) => {
+        const sec = byId.get(id);
+        return sec ? { ...sec, sort_order: idx } : null;
+      })
+      .filter((s): s is SectionDto => s !== null);
+    set((state) => ({
+      sectionsByNotebook: {
+        ...state.sectionsByNotebook,
+        [notebookId]: reordered,
+      },
+    }));
+    await reorderSections(notebookId, orderedIds);
+  },
+
+  reorderPages: async (sectionId, updates) => {
+    await reorderPages(sectionId, updates);
+    const refreshed = await listPages(sectionId);
+    set((state) => ({
+      pagesBySection: { ...state.pagesBySection, [sectionId]: refreshed },
+    }));
   },
 
   togglePageExpanded: (pageId) =>
@@ -791,6 +1020,93 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
   },
 
   closeExportModal: () => set({ exportModalOpen: false }),
+
+  requestDeleteConfirmation: (target) => set({ deleteConfirmTarget: target }),
+
+  cancelDeleteConfirmation: () => set({ deleteConfirmTarget: null }),
+
+  confirmDelete: async () => {
+    const target = get().deleteConfirmTarget;
+    if (!target) return;
+    set({ deleteConfirmTarget: null });
+    if (target.permanent) {
+      if (target.kind === 'notebook') {
+        await permanentDeleteNotebook(target.id);
+      } else if (target.kind === 'section') {
+        await permanentDeleteSection(target.id);
+      } else {
+        await permanentDeletePage(target.id);
+      }
+      await get().refreshDeletedNotes();
+      return;
+    }
+    if (target.kind === 'notebook') {
+      await get().deleteNotebook(target.id);
+    } else if (target.kind === 'section') {
+      await get().deleteSection(target.id);
+    } else {
+      await get().deletePage(target.id);
+    }
+  },
+
+  refreshDeletedNotes: async () => {
+    try {
+      const deletedNotes = await listDeletedNotes();
+      set({ deletedNotes });
+    } catch (err) {
+      set({ error: getErrorMessage(err) });
+    }
+  },
+
+  openDeletedNotesModal: async () => {
+    await get().refreshDeletedNotes();
+    set({ deletedNotesModalOpen: true });
+  },
+
+  closeDeletedNotesModal: () => set({ deletedNotesModalOpen: false }),
+
+  restoreDeletedItem: async (kind, id) => {
+    if (kind === 'notebook') {
+      await restoreNotebook(id);
+    } else if (kind === 'section') {
+      await restoreSection(id);
+    } else {
+      await restorePage(id);
+    }
+    const [notebooks, allTags, deletedNotes] = await Promise.all([
+      listNotebooks(),
+      listAllTags(),
+      listDeletedNotes(),
+    ]);
+    const expanded = get().expandedNotebookIds;
+    const nextSectionsByNb: Record<string, SectionDto[]> = {};
+    for (const nb of notebooks) {
+      if (expanded[nb.id] || nb.id === get().activeNotebookId) {
+        nextSectionsByNb[nb.id] = await listSections(nb.id);
+      }
+    }
+    const activeSecId = get().activeSectionId;
+    const nextPagesBySec = { ...get().pagesBySection };
+    if (activeSecId) {
+      try {
+        nextPagesBySec[activeSecId] = await listPages(activeSecId);
+      } catch {
+        // ignore if active section not present
+      }
+    }
+    set({
+      notebooks,
+      sectionsByNotebook: nextSectionsByNb,
+      pagesBySection: nextPagesBySec,
+      allTags,
+      deletedNotes,
+    });
+  },
+
+  emptyDeletedNotes: async () => {
+    await emptyDeletedNotes();
+    await get().refreshDeletedNotes();
+  },
 
   clearError: () => set({ error: null }),
 }));

@@ -70,6 +70,7 @@ impl DbState {
 
     pub fn init_connection(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate_notes_soft_delete(conn)?;
         seed_default_settings(conn)?;
         Ok(())
     }
@@ -79,6 +80,26 @@ impl DbState {
             .lock()
             .map_err(|err| AppError::Lock(format!("Database mutex poisoned: {err}")))
     }
+}
+
+pub fn migrate_notes_soft_delete(conn: &Connection) -> Result<(), AppError> {
+    for table in ["notebooks", "sections", "pages"] {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut has_deleted_at = false;
+        for col in cols {
+            if col? == "deleted_at" {
+                has_deleted_at = true;
+                break;
+            }
+        }
+        if !has_deleted_at {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN deleted_at TEXT NULL;"
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn seed_default_settings(conn: &Connection) -> Result<(), AppError> {

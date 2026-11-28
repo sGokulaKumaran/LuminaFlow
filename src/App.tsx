@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
-import { CheckSquare, Settings, Sparkles } from 'lucide-react';
+import { Settings, Sparkles } from 'lucide-react';
 import { AiSlideOver } from './components/AiSlideOver';
 import { CommandPalette } from './components/CommandPalette';
 import { LeftRail } from './components/LeftRail';
 import { LuminaLogo } from './components/LuminaLogo';
 import { NotesWorkspace } from './features/notes/NotesWorkspace';
+import { TodoWorkspace } from './features/todo/TodoWorkspace';
 import { useAppStore } from './stores/useAppStore';
 
 export function App() {
@@ -80,30 +81,9 @@ export function App() {
         {activeMode === 'todo' && (
           <section
             data-testid="workspace-todo"
-            className="h-full p-6 flex flex-col gap-4"
+            className="h-full flex-1 flex flex-col min-h-0 overflow-hidden"
           >
-            <header className="flex items-center justify-between border-b border-subtle pb-4">
-              <div className="flex items-center gap-2.5">
-                <CheckSquare
-                  size={20}
-                  strokeWidth={1.5}
-                  className="text-prism-indigo"
-                />
-                <h1 className="text-lg font-semibold tracking-tight">To-Do</h1>
-              </div>
-              <span className="text-xs text-ink-muted">
-                Tactical &amp; Strategic Planner
-              </span>
-            </header>
-            <div className="flex-1 rounded-xl border border-subtle bg-surface p-6 flex flex-col justify-center items-center text-center gap-2">
-              <p className="text-sm font-medium text-ink">
-                Tactical Smart Views &amp; Strategic Goal Analytics
-              </p>
-              <p className="text-xs text-ink-secondary max-w-md">
-                Tasks, subtasks, and strategic goal check-ins tables are ready.
-                List, Kanban, and Visual Graph Suite arrive in Milestone M3.
-              </p>
-            </div>
+            <TodoWorkspace />
           </section>
         )}
 

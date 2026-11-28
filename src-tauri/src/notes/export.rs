@@ -69,7 +69,7 @@ struct JsonExportPayload<T: Serialize> {
 fn fetch_notebook(conn: &Connection, id: &str) -> Result<NotebookDto, AppError> {
     conn.query_row(
         "SELECT id, title, color, icon, sort_order, created_at, updated_at
-         FROM notebooks WHERE id = ?1",
+         FROM notebooks WHERE id = ?1 AND deleted_at IS NULL",
         params![id],
         |row| {
             Ok(NotebookDto {
@@ -89,8 +89,10 @@ fn fetch_notebook(conn: &Connection, id: &str) -> Result<NotebookDto, AppError> 
 
 fn fetch_section(conn: &Connection, id: &str) -> Result<SectionDto, AppError> {
     conn.query_row(
-        "SELECT id, notebook_id, title, color, sort_order, created_at, updated_at
-         FROM sections WHERE id = ?1",
+        "SELECT s.id, s.notebook_id, s.title, s.color, s.sort_order, s.created_at, s.updated_at
+         FROM sections s
+         JOIN notebooks n ON n.id = s.notebook_id
+         WHERE s.id = ?1 AND s.deleted_at IS NULL AND n.deleted_at IS NULL",
         params![id],
         |row| {
             Ok(SectionDto {

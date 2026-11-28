@@ -4,14 +4,15 @@
 - **Spec / Plan Source:** `Conversation context (LuminaFlow Master Plan)`
 - **Active Ticket:** `None`
 - **Paused Ticket:** `None`
-- **Next Up:** `T-002`
+- **Next Up:** `T-003`
 
 ## Ticket Overview
 
 | ID | Status | Title | Depends On |
 | :--- | :--- | :--- | :--- |
 | T-001 | `[x]` | Tactical & Strategic To-Do Backend (Rust + SQLite) | None |
-| T-002 | `[ ]` | Tactical To-Do UI (Smart Views, List & Kanban) | T-001 |
+| T-002 | `[x]` | Tactical To-Do UI (Smart Views, List & Kanban) | T-001 |
+| T-002A | `[x]` | OneNote Vertical Notebook UI & Soft-Delete Trash | T-001 |
 | T-003 | `[ ]` | Strategic Plan UI & Visual Graph Suite | T-001, T-002 |
 | T-004 | `[ ]` | Windows System Tray & Dual-Cadence Notification Scheduler | T-001 |
 | T-005 | `[ ]` | Credential Vault (`keyring`) & Hybrid Cloud AI Auto-Router (Rust) | T-001 |
@@ -38,14 +39,26 @@
 - **Notes:** Completed & code-reviewed 2026-11-28 — 16 snake_case Tauri commands registered, atomic SQLite transactions, UTC `Z` normalization, `deserialize_double_option` for JSON `null` clearing; `cargo test` 20/20 passed.
 
 ### T-002: Tactical To-Do UI (Smart Views, List & Kanban)
-- **Status:** `[ ]` Pending
+- **Status:** `[x]` Done
 - **Depends On:** T-001
-- **Context Pointers:** `src/App.tsx`, `src/lib/tauri.ts`, `src/lib/types.ts`, `src/stores/useTodoStore.ts` (new), `src/features/todo/` (new)
+- **Context Pointers:** `src/App.tsx`, `src/lib/tauri.ts`, `src/lib/types.ts`, `src/lib/todosFallback.ts`, `src/stores/useTodoStore.ts`, `src/features/todo/`
 - **Functionality & Scope:**
   - Replace `workspace-todo` placeholder with Tactical/Strategic segmented switcher, Smart Views (`Inbox`, `Today`, `Upcoming`, `Projects`), Things 3-style expandable task rows, List & Kanban views, quick-add with priority (`P1-P4`), due date, reminder time, tags, subtasks, and optional Strategic Goal link.
 - **Acceptance Criteria:**
   - `npm test` and `npm run build` pass with zero errors.
-- **Notes:**
+- **Notes:** Completed 2026-11-28 — implemented `useTodoStore.ts`, `todosFallback.ts`, `TodoWorkspace.tsx`, `QuickAddTask.tsx`, `TodoListView.tsx`, `TodoKanbanView.tsx`, and `TodoWorkspace.test.tsx`; `npm test` (26/26) and `npm run build` passed.
+
+### T-002A: OneNote Vertical Notebook UI & Soft-Delete Trash
+- **Status:** `[x]` Done
+- **Depends On:** T-001
+- **Context Pointers:** `src-tauri/src/db/schema.sql`, `src-tauri/src/db/mod.rs`, `src-tauri/src/notes/mod.rs`, `src-tauri/src/notes/export.rs`, `src/stores/useNotesStore.ts`, `src/features/notes/NotesWorkspace.tsx`, `src/features/notes/DeleteConfirmModal.tsx`, `src/features/notes/DeletedNotesModal.tsx`, `src/features/notes/NoteContextMenu.tsx`
+- **Functionality & Scope:**
+  - Redesign Notes into Microsoft OneNote's Vertical Tabs layout: Pane 1 has expandable/collapsible Notebooks with nested colored-tab Sections (`+ New Section` inside each notebook) and Deleted Notes + Tags footer; Pane 2 has FTS5 Search, `+ Add Page`, and collapsible 2-level Page/Subpage tree; both panes collapsible and resizable.
+  - Add drag-and-drop reordering for Notebooks, Sections, and Pages, plus right-click / `...` context menu (Rename, Color picker, Add Subpage, Make Subpage, Promote Subpage, Delete).
+  - Replace immediate hard-delete with Confirmation Dialog (`DeleteConfirmModal`) + SQLite soft-delete (`deleted_at`) + recoverable `DeletedNotesModal` (Restore, Permanent Delete, Empty Trash).
+- **Acceptance Criteria:**
+  - `cargo test` in `src-tauri/`, `npm test`, and `npm run build` pass with zero errors.
+- **Notes:** Completed 2026-11-28 — `cargo test` (20/20), `npm test` (27/27), and `npm run build` passed.
 
 ### T-003: Strategic Plan UI & Visual Graph Suite
 - **Status:** `[ ]` Pending

@@ -98,6 +98,54 @@ pub struct ExportResultDto {
     pub saved_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeletedNotebookItem {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+    pub section_count: i64,
+    pub page_count: i64,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeletedSectionItem {
+    pub id: String,
+    pub notebook_id: String,
+    pub notebook_title: String,
+    pub title: String,
+    pub color: String,
+    pub page_count: i64,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeletedPageItem {
+    pub id: String,
+    pub section_id: String,
+    pub section_title: String,
+    pub notebook_id: String,
+    pub notebook_title: String,
+    pub parent_page_id: Option<String>,
+    pub title: String,
+    pub child_count: i64,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeletedNotesDto {
+    pub notebooks: Vec<DeletedNotebookItem>,
+    pub sections: Vec<DeletedSectionItem>,
+    pub pages: Vec<DeletedPageItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PageOrderUpdate {
+    pub id: String,
+    pub parent_page_id: Option<String>,
+    pub sort_order: i64,
+}
+
 fn validate_non_empty(value: &str, field: &str) -> Result<String, AppError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -150,9 +198,11 @@ pub fn extract_plain_text_from_tiptap(value: &serde_json::Value) -> String {
 
 fn ensure_notebook_exists(conn: &Connection, id: &str) -> Result<(), AppError> {
     let exists: Option<String> = conn
-        .query_row("SELECT id FROM notebooks WHERE id = ?1", params![id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT id FROM notebooks WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
         .optional()?;
     if exists.is_none() {
         return Err(AppError::NotFound(format!("Notebook '{id}' not found")));
@@ -162,9 +212,14 @@ fn ensure_notebook_exists(conn: &Connection, id: &str) -> Result<(), AppError> {
 
 fn ensure_section_exists(conn: &Connection, id: &str) -> Result<(), AppError> {
     let exists: Option<String> = conn
-        .query_row("SELECT id FROM sections WHERE id = ?1", params![id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT s.id
+             FROM sections s
+             JOIN notebooks n ON n.id = s.notebook_id
+             WHERE s.id = ?1 AND s.deleted_at IS NULL AND n.deleted_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
         .optional()?;
     if exists.is_none() {
         return Err(AppError::NotFound(format!("Section '{id}' not found")));
@@ -197,7 +252,7 @@ fn fetch_tags_for_section(
          FROM page_tags pt
          JOIN tags t ON t.id = pt.tag_id
          JOIN pages p ON p.id = pt.page_id
-         WHERE p.section_id = ?1
+         WHERE p.section_id = ?1 AND p.deleted_at IS NULL
          ORDER BY t.name COLLATE NOCASE ASC",
     )?;
     let rows = stmt.query_map(params![section_id], |row| {
@@ -250,6 +305,7 @@ pub fn list_notebooks_inner(conn: &Connection) -> Result<Vec<NotebookDto>, AppEr
     let mut stmt = conn.prepare(
         "SELECT id, title, color, icon, sort_order, created_at, updated_at
          FROM notebooks
+         WHERE deleted_at IS NULL
          ORDER BY sort_order ASC, created_at ASC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -286,7 +342,7 @@ pub fn create_notebook_inner(
         .filter(|i| !i.is_empty())
         .unwrap_or_else(|| DEFAULT_NOTEBOOK_ICON.to_string());
     let next_order: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notebooks",
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notebooks WHERE deleted_at IS NULL",
         [],
         |r| r.get(0),
     )?;
@@ -370,10 +426,43 @@ pub fn update_notebook_inner(
 }
 
 pub fn delete_notebook_inner(conn: &Connection, id: String) -> Result<(), AppError> {
-    let affected = conn.execute("DELETE FROM notebooks WHERE id = ?1", params![&id])?;
-    if affected == 0 {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM notebooks WHERE id = ?1 AND deleted_at IS NULL",
+            params![&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
         return Err(AppError::NotFound(format!("Notebook '{id}' not found")));
     }
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM pages_fts
+         WHERE page_id IN (
+             SELECT p.id FROM pages p
+             JOIN sections s ON s.id = p.section_id
+             WHERE s.notebook_id = ?1
+         )",
+        params![&id],
+    )?;
+    tx.execute(
+        "UPDATE pages SET deleted_at = ?2
+         WHERE deleted_at IS NULL
+           AND section_id IN (SELECT id FROM sections WHERE notebook_id = ?1)",
+        params![&id, &now],
+    )?;
+    tx.execute(
+        "UPDATE sections SET deleted_at = ?2
+         WHERE notebook_id = ?1 AND deleted_at IS NULL",
+        params![&id, &now],
+    )?;
+    tx.execute(
+        "UPDATE notebooks SET deleted_at = ?2 WHERE id = ?1",
+        params![&id, &now],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -425,7 +514,7 @@ pub fn list_sections_inner(
     let mut stmt = conn.prepare(
         "SELECT id, notebook_id, title, color, sort_order, created_at, updated_at
          FROM sections
-         WHERE notebook_id = ?1
+         WHERE notebook_id = ?1 AND deleted_at IS NULL
          ORDER BY sort_order ASC, created_at ASC",
     )?;
     let rows = stmt.query_map(params![notebook_id], |row| {
@@ -459,7 +548,7 @@ pub fn create_section_inner(
         .filter(|c| !c.is_empty())
         .unwrap_or_else(|| DEFAULT_SECTION_COLOR.to_string());
     let next_order: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM sections WHERE notebook_id = ?1",
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM sections WHERE notebook_id = ?1 AND deleted_at IS NULL",
         params![&notebook_id],
         |r| r.get(0),
     )?;
@@ -538,10 +627,33 @@ pub fn update_section_inner(
 }
 
 pub fn delete_section_inner(conn: &Connection, id: String) -> Result<(), AppError> {
-    let affected = conn.execute("DELETE FROM sections WHERE id = ?1", params![&id])?;
-    if affected == 0 {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM sections WHERE id = ?1 AND deleted_at IS NULL",
+            params![&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
         return Err(AppError::NotFound(format!("Section '{id}' not found")));
     }
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM pages_fts
+         WHERE page_id IN (SELECT id FROM pages WHERE section_id = ?1)",
+        params![&id],
+    )?;
+    tx.execute(
+        "UPDATE pages SET deleted_at = ?2
+         WHERE section_id = ?1 AND deleted_at IS NULL",
+        params![&id, &now],
+    )?;
+    tx.execute(
+        "UPDATE sections SET deleted_at = ?2 WHERE id = ?1",
+        params![&id, &now],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -596,7 +708,7 @@ pub fn list_pages_inner(
     let mut stmt = conn.prepare(
         "SELECT id, section_id, parent_page_id, title, sort_order, is_pinned, created_at, updated_at
          FROM pages
-         WHERE section_id = ?1
+         WHERE section_id = ?1 AND deleted_at IS NULL
          ORDER BY is_pinned DESC, sort_order ASC, created_at ASC",
     )?;
     let rows = stmt.query_map(params![section_id], |row| {
@@ -626,9 +738,12 @@ pub fn list_pages_inner(
 pub fn get_page_inner(conn: &Connection, id: String) -> Result<PageDetailDto, AppError> {
     let page = conn
         .query_row(
-            "SELECT id, section_id, parent_page_id, title, content_json, plain_text,
-                    sort_order, is_pinned, created_at, updated_at
-             FROM pages WHERE id = ?1",
+            "SELECT p.id, p.section_id, p.parent_page_id, p.title, p.content_json, p.plain_text,
+                    p.sort_order, p.is_pinned, p.created_at, p.updated_at
+             FROM pages p
+             JOIN sections s ON s.id = p.section_id
+             JOIN notebooks n ON n.id = s.notebook_id
+             WHERE p.id = ?1 AND p.deleted_at IS NULL AND s.deleted_at IS NULL AND n.deleted_at IS NULL",
             params![&id],
             |row| {
                 let is_pinned_int: i64 = row.get(7)?;
@@ -671,7 +786,7 @@ pub fn create_page_inner(
     if let Some(ref pid) = normalized_parent {
         let parent_section: Option<String> = conn
             .query_row(
-                "SELECT section_id FROM pages WHERE id = ?1",
+                "SELECT section_id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
                 params![pid],
                 |r| r.get(0),
             )
@@ -687,7 +802,13 @@ pub fn create_page_inner(
                     "Parent page must belong to the same section".to_string(),
                 ));
             }
-            Some(_) => {}
+            Some(_) => {
+                if page_depth(conn, pid)? >= 2 {
+                    return Err(AppError::Validation(
+                        "Maximum subpage nesting depth (2 levels) reached".to_string(),
+                    ));
+                }
+            }
         }
     }
 
@@ -709,7 +830,7 @@ pub fn create_page_inner(
     let next_order: i64 = conn.query_row(
         "SELECT COALESCE(MAX(sort_order), -1) + 1
          FROM pages
-         WHERE section_id = ?1 AND parent_page_id IS ?2",
+         WHERE section_id = ?1 AND parent_page_id IS ?2 AND deleted_at IS NULL",
         params![&section_id, &normalized_parent],
         |r| r.get(0),
     )?;
@@ -749,6 +870,74 @@ pub fn create_page_inner(
     })
 }
 
+fn page_depth(conn: &Connection, page_id: &str) -> Result<usize, AppError> {
+    let mut depth = 0usize;
+    let mut cursor: Option<String> = conn
+        .query_row(
+            "SELECT parent_page_id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
+            params![page_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    while let Some(pid) = cursor {
+        depth += 1;
+        if depth > 100 {
+            break;
+        }
+        cursor = conn
+            .query_row(
+                "SELECT parent_page_id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
+                params![&pid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+    }
+    Ok(depth)
+}
+
+fn max_subtree_height(conn: &Connection, page_id: &str) -> Result<usize, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM pages WHERE parent_page_id = ?1 AND deleted_at IS NULL",
+    )?;
+    let children: Vec<String> = stmt
+        .query_map(params![page_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut max_h = 0usize;
+    for child in children {
+        let h = 1 + max_subtree_height(conn, &child)?;
+        if h > max_h {
+            max_h = h;
+        }
+    }
+    Ok(max_h)
+}
+
+fn collect_page_descendants(
+    conn: &Connection,
+    root_id: &str,
+    include_deleted: bool,
+) -> Result<Vec<String>, AppError> {
+    let mut all = vec![root_id.to_string()];
+    let mut idx = 0usize;
+    let sql = if include_deleted {
+        "SELECT id FROM pages WHERE parent_page_id = ?1"
+    } else {
+        "SELECT id FROM pages WHERE parent_page_id = ?1 AND deleted_at IS NULL"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    while idx < all.len() {
+        let current = all[idx].clone();
+        let rows = stmt.query_map(params![&current], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            all.push(row?);
+        }
+        idx += 1;
+    }
+    Ok(all)
+}
+
 fn verify_parent_reassignment(
     conn: &Connection,
     page_id: &str,
@@ -763,7 +952,7 @@ fn verify_parent_reassignment(
 
     let parent_row: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT section_id, parent_page_id FROM pages WHERE id = ?1",
+            "SELECT section_id, parent_page_id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
             params![new_parent_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -793,12 +982,20 @@ fn verify_parent_reassignment(
         }
         cursor = conn
             .query_row(
-                "SELECT parent_page_id FROM pages WHERE id = ?1",
+                "SELECT parent_page_id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
                 params![&ancestor_id],
                 |row| row.get(0),
             )
             .optional()?
             .flatten();
+    }
+
+    let parent_d = page_depth(conn, new_parent_id)?;
+    let subtree_h = max_subtree_height(conn, page_id)?;
+    if parent_d + 1 + subtree_h > 2 {
+        return Err(AppError::Validation(
+            "Maximum subpage nesting depth (2 levels) reached".to_string(),
+        ));
     }
 
     Ok(())
@@ -894,10 +1091,28 @@ pub fn update_page_inner(
 }
 
 pub fn delete_page_inner(conn: &Connection, id: String) -> Result<(), AppError> {
-    let affected = conn.execute("DELETE FROM pages WHERE id = ?1", params![&id])?;
-    if affected == 0 {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
+            params![&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
         return Err(AppError::NotFound(format!("Page '{id}' not found")));
     }
+
+    let ids = collect_page_descendants(conn, &id, false)?;
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    for pid in &ids {
+        tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![pid])?;
+        tx.execute(
+            "UPDATE pages SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            params![pid, &now],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -1047,9 +1262,18 @@ pub fn set_page_tags_inner(
 
 pub fn list_all_tags_inner(conn: &Connection) -> Result<Vec<TagDto>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT t.id, t.name, t.color, COUNT(pt.page_id) AS page_count, t.created_at
+        "SELECT t.id, t.name, t.color,
+                COUNT(CASE
+                    WHEN p.id IS NOT NULL AND p.deleted_at IS NULL
+                         AND s.deleted_at IS NULL AND n.deleted_at IS NULL
+                    THEN 1
+                END) AS page_count,
+                t.created_at
          FROM tags t
          LEFT JOIN page_tags pt ON pt.tag_id = t.id
+         LEFT JOIN pages p ON p.id = pt.page_id
+         LEFT JOIN sections s ON s.id = p.section_id
+         LEFT JOIN notebooks n ON n.id = s.notebook_id
          GROUP BY t.id
          ORDER BY t.name COLLATE NOCASE ASC",
     )?;
@@ -1218,7 +1442,10 @@ pub fn search_notes_inner(
                  FROM pages p
                  JOIN sections s ON s.id = p.section_id
                  JOIN notebooks n ON n.id = s.notebook_id
-                 WHERE (?1 IS NULL OR s.notebook_id = ?1)
+                 WHERE p.deleted_at IS NULL
+                   AND s.deleted_at IS NULL
+                   AND n.deleted_at IS NULL
+                   AND (?1 IS NULL OR s.notebook_id = ?1)
                    AND (?2 IS NULL OR EXISTS (
                        SELECT 1 FROM page_tags pt
                        JOIN tags t ON t.id = pt.tag_id
@@ -1262,6 +1489,9 @@ pub fn search_notes_inner(
                  JOIN sections s ON s.id = p.section_id
                  JOIN notebooks n ON n.id = s.notebook_id
                  WHERE pages_fts MATCH ?1
+                   AND p.deleted_at IS NULL
+                   AND s.deleted_at IS NULL
+                   AND n.deleted_at IS NULL
                    AND (?2 IS NULL OR s.notebook_id = ?2)
                    AND (?3 IS NULL OR EXISTS (
                        SELECT 1 FROM page_tags pt
@@ -1319,6 +1549,417 @@ pub fn search_notes(
 ) -> Result<Vec<NoteSearchResultDto>, AppError> {
     let conn = state.conn()?;
     search_notes_inner(&conn, query, notebook_id, tag, limit)
+}
+
+// ============================================================================
+// Deleted Notes (Soft-Delete Trash) & Reordering
+// ============================================================================
+
+fn reindex_page_fts(conn: &Connection, page_id: &str) -> Result<(), AppError> {
+    conn.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![page_id])?;
+    conn.execute(
+        "INSERT INTO pages_fts(page_id, title, plain_text, tags_text)
+         SELECT p.id, p.title, p.plain_text,
+                COALESCE((SELECT GROUP_CONCAT(t.name, ' ')
+                          FROM page_tags pt JOIN tags t ON t.id = pt.tag_id
+                          WHERE pt.page_id = p.id), '')
+         FROM pages p
+         WHERE p.id = ?1 AND p.deleted_at IS NULL",
+        params![page_id],
+    )?;
+    Ok(())
+}
+
+pub fn list_deleted_notes_inner(conn: &Connection) -> Result<DeletedNotesDto, AppError> {
+    let mut nb_stmt = conn.prepare(
+        "SELECT n.id, n.title, n.color,
+                (SELECT COUNT(*) FROM sections s WHERE s.notebook_id = n.id),
+                (SELECT COUNT(*) FROM pages p JOIN sections s ON s.id = p.section_id WHERE s.notebook_id = n.id),
+                n.deleted_at
+         FROM notebooks n
+         WHERE n.deleted_at IS NOT NULL
+         ORDER BY n.deleted_at DESC",
+    )?;
+    let notebooks = nb_stmt
+        .query_map([], |row| {
+            Ok(DeletedNotebookItem {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                color: row.get(2)?,
+                section_count: row.get(3)?,
+                page_count: row.get(4)?,
+                deleted_at: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut sec_stmt = conn.prepare(
+        "SELECT s.id, s.notebook_id, n.title, s.title, s.color,
+                (SELECT COUNT(*) FROM pages p WHERE p.section_id = s.id),
+                s.deleted_at
+         FROM sections s
+         JOIN notebooks n ON n.id = s.notebook_id
+         WHERE s.deleted_at IS NOT NULL AND n.deleted_at IS NULL
+         ORDER BY s.deleted_at DESC",
+    )?;
+    let sections = sec_stmt
+        .query_map([], |row| {
+            Ok(DeletedSectionItem {
+                id: row.get(0)?,
+                notebook_id: row.get(1)?,
+                notebook_title: row.get(2)?,
+                title: row.get(3)?,
+                color: row.get(4)?,
+                page_count: row.get(5)?,
+                deleted_at: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut page_stmt = conn.prepare(
+        "SELECT p.id, p.section_id, s.title, s.notebook_id, n.title, p.parent_page_id, p.title,
+                (SELECT COUNT(*) FROM pages c WHERE c.parent_page_id = p.id),
+                p.deleted_at
+         FROM pages p
+         JOIN sections s ON s.id = p.section_id
+         JOIN notebooks n ON n.id = s.notebook_id
+         WHERE p.deleted_at IS NOT NULL
+           AND s.deleted_at IS NULL
+           AND n.deleted_at IS NULL
+           AND (p.parent_page_id IS NULL OR EXISTS (
+               SELECT 1 FROM pages parent WHERE parent.id = p.parent_page_id AND parent.deleted_at IS NULL
+           ))
+         ORDER BY p.deleted_at DESC",
+    )?;
+    let pages = page_stmt
+        .query_map([], |row| {
+            Ok(DeletedPageItem {
+                id: row.get(0)?,
+                section_id: row.get(1)?,
+                section_title: row.get(2)?,
+                notebook_id: row.get(3)?,
+                notebook_title: row.get(4)?,
+                parent_page_id: row.get(5)?,
+                title: row.get(6)?,
+                child_count: row.get(7)?,
+                deleted_at: row.get(8)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(DeletedNotesDto {
+        notebooks,
+        sections,
+        pages,
+    })
+}
+
+pub fn restore_notebook_inner(conn: &Connection, id: String) -> Result<(), AppError> {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM notebooks WHERE id = ?1 AND deleted_at IS NOT NULL",
+            params![&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!(
+            "Deleted notebook '{id}' not found"
+        )));
+    }
+    let page_ids: Vec<String> = conn
+        .prepare(
+            "SELECT p.id FROM pages p
+             JOIN sections s ON s.id = p.section_id
+             WHERE s.notebook_id = ?1",
+        )?
+        .query_map(params![&id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE notebooks SET deleted_at = NULL WHERE id = ?1",
+        params![&id],
+    )?;
+    tx.execute(
+        "UPDATE sections SET deleted_at = NULL WHERE notebook_id = ?1",
+        params![&id],
+    )?;
+    tx.execute(
+        "UPDATE pages SET deleted_at = NULL
+         WHERE section_id IN (SELECT id FROM sections WHERE notebook_id = ?1)",
+        params![&id],
+    )?;
+    for pid in &page_ids {
+        reindex_page_fts(&tx, pid)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn restore_section_inner(conn: &Connection, id: String) -> Result<(), AppError> {
+    let notebook_id: Option<String> = conn
+        .query_row(
+            "SELECT notebook_id FROM sections WHERE id = ?1 AND deleted_at IS NOT NULL",
+            params![&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let notebook_id = notebook_id
+        .ok_or_else(|| AppError::NotFound(format!("Deleted section '{id}' not found")))?;
+
+    let page_ids: Vec<String> = conn
+        .prepare("SELECT id FROM pages WHERE section_id = ?1")?
+        .query_map(params![&id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE notebooks SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+        params![&notebook_id],
+    )?;
+    tx.execute(
+        "UPDATE sections SET deleted_at = NULL WHERE id = ?1",
+        params![&id],
+    )?;
+    tx.execute(
+        "UPDATE pages SET deleted_at = NULL WHERE section_id = ?1",
+        params![&id],
+    )?;
+    for pid in &page_ids {
+        reindex_page_fts(&tx, pid)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn restore_page_inner(conn: &Connection, id: String) -> Result<(), AppError> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT section_id, parent_page_id FROM pages WHERE id = ?1 AND deleted_at IS NOT NULL",
+            params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (section_id, parent_page_id) =
+        row.ok_or_else(|| AppError::NotFound(format!("Deleted page '{id}' not found")))?;
+
+    let notebook_id: String = conn.query_row(
+        "SELECT notebook_id FROM sections WHERE id = ?1",
+        params![&section_id],
+        |r| r.get(0),
+    )?;
+
+    let parent_deleted = if let Some(ref pid) = parent_page_id {
+        conn.query_row(
+            "SELECT deleted_at IS NOT NULL FROM pages WHERE id = ?1",
+            params![pid],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(true)
+    } else {
+        false
+    };
+
+    let descendants = collect_page_descendants(conn, &id, true)?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE notebooks SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+        params![&notebook_id],
+    )?;
+    tx.execute(
+        "UPDATE sections SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+        params![&section_id],
+    )?;
+    if parent_deleted {
+        tx.execute(
+            "UPDATE pages SET parent_page_id = NULL WHERE id = ?1",
+            params![&id],
+        )?;
+    }
+    for pid in &descendants {
+        tx.execute(
+            "UPDATE pages SET deleted_at = NULL WHERE id = ?1",
+            params![pid],
+        )?;
+        reindex_page_fts(&tx, pid)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn permanent_delete_notebook_inner(conn: &Connection, id: String) -> Result<(), AppError> {
+    let affected = conn.execute("DELETE FROM notebooks WHERE id = ?1", params![&id])?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("Notebook '{id}' not found")));
+    }
+    Ok(())
+}
+
+pub fn permanent_delete_section_inner(conn: &Connection, id: String) -> Result<(), AppError> {
+    let affected = conn.execute("DELETE FROM sections WHERE id = ?1", params![&id])?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("Section '{id}' not found")));
+    }
+    Ok(())
+}
+
+pub fn permanent_delete_page_inner(conn: &Connection, id: String) -> Result<(), AppError> {
+    let affected = conn.execute("DELETE FROM pages WHERE id = ?1", params![&id])?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("Page '{id}' not found")));
+    }
+    Ok(())
+}
+
+pub fn empty_deleted_notes_inner(conn: &Connection) -> Result<(), AppError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM pages WHERE deleted_at IS NOT NULL", [])?;
+    tx.execute("DELETE FROM sections WHERE deleted_at IS NOT NULL", [])?;
+    tx.execute("DELETE FROM notebooks WHERE deleted_at IS NOT NULL", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn reorder_notebooks_inner(
+    conn: &Connection,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    for (idx, id) in ordered_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE notebooks SET sort_order = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
+            params![id, idx as i64, &now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn reorder_sections_inner(
+    conn: &Connection,
+    notebook_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    ensure_notebook_exists(conn, &notebook_id)?;
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    for (idx, id) in ordered_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE sections SET sort_order = ?3, updated_at = ?4 WHERE id = ?1 AND notebook_id = ?2 AND deleted_at IS NULL",
+            params![id, &notebook_id, idx as i64, &now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn reorder_pages_inner(
+    conn: &Connection,
+    section_id: String,
+    updates: Vec<PageOrderUpdate>,
+) -> Result<(), AppError> {
+    ensure_section_exists(conn, &section_id)?;
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    for item in &updates {
+        let normalized_parent = item
+            .parent_page_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(ref pid) = normalized_parent {
+            verify_parent_reassignment(&tx, &item.id, &section_id, pid)?;
+        }
+        tx.execute(
+            "UPDATE pages
+             SET parent_page_id = ?3, sort_order = ?4, updated_at = ?5
+             WHERE id = ?1 AND section_id = ?2 AND deleted_at IS NULL",
+            params![&item.id, &section_id, &normalized_parent, item.sort_order, &now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_deleted_notes(state: State<'_, DbState>) -> Result<DeletedNotesDto, AppError> {
+    let conn = state.conn()?;
+    list_deleted_notes_inner(&conn)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn restore_notebook(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    restore_notebook_inner(&conn, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn restore_section(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    restore_section_inner(&conn, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn restore_page(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    restore_page_inner(&conn, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn permanent_delete_notebook(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    permanent_delete_notebook_inner(&conn, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn permanent_delete_section(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    permanent_delete_section_inner(&conn, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn permanent_delete_page(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    permanent_delete_page_inner(&conn, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn empty_deleted_notes(state: State<'_, DbState>) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    empty_deleted_notes_inner(&conn)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reorder_notebooks(
+    state: State<'_, DbState>,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    reorder_notebooks_inner(&conn, ordered_ids)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reorder_sections(
+    state: State<'_, DbState>,
+    notebook_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    reorder_sections_inner(&conn, notebook_id, ordered_ids)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reorder_pages(
+    state: State<'_, DbState>,
+    section_id: String,
+    updates: Vec<PageOrderUpdate>,
+) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    reorder_pages_inner(&conn, section_id, updates)
 }
 
 #[cfg(test)]

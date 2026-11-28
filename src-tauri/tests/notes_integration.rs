@@ -5,9 +5,10 @@ use luminaflow_lib::error::AppError;
 use luminaflow_lib::notes::{
     create_notebook_inner, create_page_inner, create_section_inner, delete_notebook_inner,
     delete_page_inner, delete_section_inner, export_notes_inner, get_page_inner,
-    list_all_tags_inner, list_notebooks_inner, list_pages_inner, list_sections_inner,
-    rename_tag_inner, search_notes_inner, set_page_tags_inner, update_notebook_inner,
-    update_page_inner, update_section_inner,
+    list_all_tags_inner, list_deleted_notes_inner, list_notebooks_inner, list_pages_inner,
+    list_sections_inner, permanent_delete_page_inner, rename_tag_inner,
+    search_notes_inner, set_page_tags_inner, update_notebook_inner, update_page_inner,
+    update_section_inner,
 };
 use rusqlite::params;
 
@@ -302,8 +303,24 @@ fn cascade_delete_with_tags_and_fts_cleanup_test() {
     set_page_tags_inner(&conn, p2.id.clone(), vec!["sqlite".into()]).expect("tag p2");
     set_page_tags_inner(&conn, p3.id.clone(), vec!["fts5".into()]).expect("tag p3");
 
-    // Delete p1 -> cascades to p2 and p3, cleans page_tags and pages_fts
+    // Soft-delete p1 -> cascades deleted_at to p2 and p3, cleans pages_fts
     delete_page_inner(&conn, p1.id.clone()).expect("delete p1");
+
+    let active_pages_left = list_pages_inner(&conn, sec1.id.clone()).expect("list active pages");
+    assert_eq!(active_pages_left.len(), 0);
+
+    let trash = list_deleted_notes_inner(&conn).expect("list trash");
+    assert_eq!(trash.pages.len(), 1);
+    assert_eq!(trash.pages[0].id, p1.id);
+    assert_eq!(trash.pages[0].child_count, 1);
+
+    let fts_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pages_fts", [], |r| r.get(0))
+        .expect("count pages_fts");
+    assert_eq!(fts_left, 0);
+
+    // Permanent delete p1 -> hard-deletes p1, p2, p3 and cascades page_tags
+    permanent_delete_page_inner(&conn, p1.id.clone()).expect("perm delete p1");
 
     let pages_left: i64 = conn
         .query_row(
@@ -318,11 +335,6 @@ fn cascade_delete_with_tags_and_fts_cleanup_test() {
         .query_row("SELECT COUNT(*) FROM page_tags", [], |r| r.get(0))
         .expect("count page_tags");
     assert_eq!(pt_left, 0);
-
-    let fts_left: i64 = conn
-        .query_row("SELECT COUNT(*) FROM pages_fts", [], |r| r.get(0))
-        .expect("count pages_fts");
-    assert_eq!(fts_left, 0);
 
     // Create pages in sec1 and sec2, delete section and notebook
     let p4 = create_page_inner(

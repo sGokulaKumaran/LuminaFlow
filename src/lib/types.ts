@@ -132,6 +132,57 @@ export interface UpdatePageInput {
   clear_parent?: boolean;
 }
 
+export interface DeletedNotebookItem {
+  id: string;
+  title: string;
+  color: string;
+  section_count: number;
+  page_count: number;
+  deleted_at: string;
+}
+
+export interface DeletedSectionItem {
+  id: string;
+  notebook_id: string;
+  notebook_title: string;
+  title: string;
+  color: string;
+  page_count: number;
+  deleted_at: string;
+}
+
+export interface DeletedPageItem {
+  id: string;
+  section_id: string;
+  section_title: string;
+  notebook_id: string;
+  notebook_title: string;
+  parent_page_id: string | null;
+  title: string;
+  child_count: number;
+  deleted_at: string;
+}
+
+export interface DeletedNotesDto {
+  notebooks: DeletedNotebookItem[];
+  sections: DeletedSectionItem[];
+  pages: DeletedPageItem[];
+}
+
+export interface PageOrderUpdate {
+  id: string;
+  parent_page_id: string | null;
+  sort_order: number;
+}
+
+export interface DeleteConfirmTarget {
+  kind: 'notebook' | 'section' | 'page';
+  id: string;
+  title: string;
+  childSummary?: string;
+  permanent?: boolean;
+}
+
 export interface SearchNotesInput {
   query: string;
   notebook_id?: string;
@@ -166,3 +217,93 @@ export interface InlineAiResultDto {
 export type InlineAiResponse =
   | { status: 'completed'; result: InlineAiResultDto }
   | { status: 'deferred_m6'; message: string };
+
+// ---------------------------------------------------------------------------
+// Tactical & Strategic To-Do Types
+// ---------------------------------------------------------------------------
+
+export type TaskStatus = 'todo' | 'in_progress' | 'done';
+export type TaskPriority = 1 | 2 | 3 | 4;
+export type TaskView = 'inbox' | 'today' | 'upcoming' | 'project' | 'all';
+export type StrategicCadence = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
+export type PaceStatus = 'ahead' | 'on_track' | 'behind';
+
+export interface SubtaskDto {
+  id: string;
+  task_id: string;
+  title: string;
+  is_completed: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface TaskDto {
+  id: string;
+  title: string;
+  notes: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  project_name: string | null;
+  is_inbox: boolean;
+  due_at: string | null;
+  reminder_at: string | null;
+  reminder_sent_at: string | null;
+  due_soon_sent_at: string | null;
+  completed_at: string | null;
+  strategic_goal_id: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  subtasks: SubtaskDto[];
+  tags: string[];
+}
+
+export interface ProjectSummaryDto {
+  name: string;
+  active_count: number;
+  total_count: number;
+}
+
+export interface CreateTaskInput {
+  title: string;
+  notes?: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  project_name?: string;
+  is_inbox?: boolean;
+  due_at?: string;
+  reminder_at?: string;
+  strategic_goal_id?: string;
+  sort_order?: number;
+  tags?: string[];
+}
+
+export interface UpdateTaskInput {
+  title?: string;
+  notes?: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  project_name?: string | null;
+  is_inbox?: boolean;
+  due_at?: string | null;
+  reminder_at?: string | null;
+  strategic_goal_id?: string | null;
+  sort_order?: number;
+}
+
+export interface StrategicGoalDto {
+  id: string;
+  title: string;
+  description: string;
+  cadence: StrategicCadence;
+  target_count: number;
+  unit: string;
+  color: string;
+  digest_per_week: number;
+  last_digest_at: string | null;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+  current_period_count: number;
+  pace_status: PaceStatus;
+}

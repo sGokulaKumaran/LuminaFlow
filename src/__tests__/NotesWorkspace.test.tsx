@@ -113,4 +113,50 @@ describe('NotesWorkspace & ExportModal integration', () => {
     fireEvent.keyDown(proseMirror, { key: 'j', ctrlKey: true });
     expect(await screen.findByTestId('ai-slide-over')).toBeInTheDocument();
   });
+
+  it('asks confirmation before deleting a page and allows restoring from Deleted Notes', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByTestId('notes-workspace')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(useNotesStore.getState().hydrated).toBe(true);
+    });
+
+    await user.click(screen.getByTestId('create-page-btn'));
+    await waitFor(() => {
+      expect(useNotesStore.getState().activePage).not.toBeNull();
+    });
+    const pageId = useNotesStore.getState().activePageId!;
+    await user.clear(screen.getByTestId('page-title-input'));
+    await user.type(screen.getByTestId('page-title-input'), 'Important Notes');
+    await useNotesStore.getState().flushPendingSave();
+
+    // Click Delete -> Confirmation modal appears, Cancel keeps the page
+    await user.click(screen.getByTestId(`delete-page-${pageId}`));
+    expect(await screen.findByTestId('delete-confirm-modal')).toBeInTheDocument();
+    await user.click(screen.getByTestId('delete-confirm-cancel'));
+    expect(screen.queryByTestId('delete-confirm-modal')).not.toBeInTheDocument();
+    expect(screen.getByTestId(`page-item-${pageId}`)).toBeInTheDocument();
+
+    // Click Delete -> Confirm moves it to Deleted Notes
+    await user.click(screen.getByTestId(`delete-page-${pageId}`));
+    expect(await screen.findByTestId('delete-confirm-modal')).toBeInTheDocument();
+    await user.click(screen.getByTestId('delete-confirm-submit'));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`page-item-${pageId}`)).not.toBeInTheDocument();
+    });
+
+    // Open Deleted Notes modal and restore the page
+    await user.click(screen.getByTestId('open-deleted-notes-btn'));
+    expect(await screen.findByTestId('deleted-notes-modal')).toBeInTheDocument();
+    expect(screen.getByTestId(`deleted-page-${pageId}`)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`restore-page-${pageId}`));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`deleted-page-${pageId}`)).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('deleted-notes-close-btn'));
+    expect(screen.getByTestId(`page-item-${pageId}`)).toBeInTheDocument();
+  });
 });
