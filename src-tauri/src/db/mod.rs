@@ -105,7 +105,7 @@ pub fn migrate_notes_soft_delete(conn: &Connection) -> Result<(), AppError> {
 pub fn seed_default_settings(conn: &Connection) -> Result<(), AppError> {
     let now = now_utc_iso();
     let defaults = [
-        ("theme", "\"dark\""),
+        ("theme", "\"system\""),
         ("enable_local_models", "false"),
         ("enable_only_local_models", "false"),
         ("due_soon_minutes", "15"),
@@ -141,7 +141,7 @@ fn read_setting_json<T: for<'de> Deserialize<'de>>(
 
 pub fn get_settings_inner(conn: &Connection) -> Result<AppSettingsDto, AppError> {
     Ok(AppSettingsDto {
-        theme: read_setting_json(conn, "theme", "dark".to_string())?,
+        theme: read_setting_json(conn, "theme", "system".to_string())?,
         enable_local_models: read_setting_json(conn, "enable_local_models", false)?,
         enable_only_local_models: read_setting_json(conn, "enable_only_local_models", false)?,
         due_soon_minutes: read_setting_json(conn, "due_soon_minutes", 15)?,
@@ -205,9 +205,9 @@ pub fn update_settings_inner(
     patch: PartialAppSettings,
 ) -> Result<AppSettingsDto, AppError> {
     if let Some(ref theme) = patch.theme {
-        if theme != "dark" && theme != "light" {
+        if theme != "system" && theme != "dark" && theme != "light" {
             return Err(AppError::Validation(format!(
-                "Invalid theme '{theme}': expected 'dark' or 'light'"
+                "Invalid theme '{theme}': expected 'system', 'dark', or 'light'"
             )));
         }
     }
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(
             settings,
             AppSettingsDto {
-                theme: "dark".to_string(),
+                theme: "system".to_string(),
                 enable_local_models: false,
                 enable_only_local_models: false,
                 due_soon_minutes: 15,

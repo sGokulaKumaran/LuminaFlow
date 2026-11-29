@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -138,6 +138,22 @@ pub fn default_model_path() -> PathBuf {
     models_dir().join(load_manifest().model_filename)
 }
 
+/// Verifies that a `.gguf` file is a real GGUF binary (magic bytes `GGUF` and >= 1 MB),
+/// rejecting unpulled ~134-byte Git LFS pointer text files.
+pub fn is_valid_gguf(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < 1_048_576 {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).is_ok() && &magic == b"GGUF"
+}
+
 /// Checks for the bundled repo/app `models/<modelFilename>` file so forks and local dev
 /// work immediately without an extra download.
 pub fn bundled_model_path() -> Option<PathBuf> {
@@ -154,7 +170,7 @@ pub fn bundled_model_path() -> Option<PathBuf> {
             candidates.push(dir.join("models").join(&fname));
         }
     }
-    candidates.into_iter().find(|p| p.exists())
+    candidates.into_iter().find(|p| is_valid_gguf(p))
 }
 
 pub fn resolve_builtin_model_path() -> Option<PathBuf> {
@@ -162,7 +178,7 @@ pub fn resolve_builtin_model_path() -> Option<PathBuf> {
         return Some(bundled);
     }
     let appdata = default_model_path();
-    if appdata.exists() {
+    if is_valid_gguf(&appdata) {
         return Some(appdata);
     }
     None
@@ -319,9 +335,9 @@ pub fn start_server(
         .arg("-m")
         .arg(&model_file)
         .arg("-c")
-        .arg(cfg.context_size.to_string())
+        .arg(manifest.runtime.context_size.to_string())
         .arg("-ngl")
-        .arg("99")
+        .arg(manifest.runtime.gpu_layers.to_string())
         .arg("--log-disable")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -603,4 +619,29 @@ pub async fn install_default_local_ai(app: &AppHandle) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_deserializes_with_expected_defaults() {
+        let m = load_manifest();
+        assert_eq!(m.brand_name, "LuminaFlow AI");
+        assert!(m.model_filename.ends_with(".gguf"));
+        assert!(m.runtime.port >= 1024);
+        assert!(m.runtime.gpu_layers > 0);
+        assert!(m.runtime.structure_temperature <= 0.25);
+    }
+
+    #[test]
+    fn is_valid_gguf_rejects_git_lfs_pointer_text() {
+        let dir = std::env::temp_dir();
+        let p = dir.join(format!("lfs_ptr_{}.gguf", uuid::Uuid::new_v4()));
+        let ptr = "version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 547308480\n";
+        fs::write(&p, ptr).unwrap();
+        assert!(!is_valid_gguf(&p));
+        let _ = fs::remove_file(&p);
+    }
 }

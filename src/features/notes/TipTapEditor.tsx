@@ -58,6 +58,7 @@ import {
   createSlashSuggestion,
   SlashCommand,
 } from './extensions/SlashCommand';
+import { useDismissablePopover } from '../../hooks/useDismissablePopover';
 import { SelectionFloatie } from './SelectionFloatie';
 import './editor.css';
 
@@ -104,6 +105,12 @@ export function TipTapEditor({
   externalSyncVersion = 0,
 }: TipTapEditorProps) {
   const [imagePopoverOpen, setImagePopoverOpen] = useState(false);
+  const imagePopoverRef = useRef<HTMLDivElement>(null);
+  useDismissablePopover(
+    imagePopoverOpen,
+    () => setImagePopoverOpen(false),
+    imagePopoverRef,
+  );
   const [imageUrl, setImageUrl] = useState('');
   const [imageAlt, setImageAlt] = useState('');
   const [toolbarSubmenu, setToolbarSubmenu] = useState<
@@ -708,6 +715,7 @@ export function TipTapEditor({
 
         {imagePopoverOpen && (
           <div
+            ref={imagePopoverRef}
             data-testid="image-picker-popover"
             className="absolute left-0 top-10 z-30 w-72 rounded-xl border border-strong bg-surface p-3 shadow-prism space-y-2.5"
           >

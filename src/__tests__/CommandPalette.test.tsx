@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from '../App';
+import { useAppStore } from '../stores/useAppStore';
 
 describe('Ctrl+K Global Command Palette', () => {
   it('opens with Ctrl+K, filters commands, executes on Enter, and closes', async () => {
@@ -39,7 +40,7 @@ describe('Ctrl+K Global Command Palette', () => {
     await user.click(screen.getByTestId('command-item-toggle-theme'));
     await waitFor(() => {
       expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
-      expect(document.documentElement.classList.contains('dark')).toBe(false);
+      expect(useAppStore.getState().theme).toBe('dark');
     });
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });

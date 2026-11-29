@@ -30,20 +30,30 @@ describe('LeftRail navigation and theme toggle', () => {
     expect(screen.getByTestId('workspace-notes')).toBeInTheDocument();
   });
 
-  it('toggles dark and light mode on documentElement and persists across toggle', async () => {
+  it('cycles system -> dark -> light -> system theme on documentElement and persists across toggle', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(useAppStore.getState().theme).toBe('system');
 
+    // system -> dark
     await user.click(screen.getByTestId('theme-toggle'));
     await waitFor(() => {
+      expect(useAppStore.getState().theme).toBe('dark');
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+    });
+
+    // dark -> light
+    await user.click(screen.getByTestId('theme-toggle'));
+    await waitFor(() => {
+      expect(useAppStore.getState().theme).toBe('light');
       expect(document.documentElement.classList.contains('dark')).toBe(false);
     });
 
+    // light -> system
     await user.click(screen.getByTestId('theme-toggle'));
     await waitFor(() => {
-      expect(document.documentElement.classList.contains('dark')).toBe(true);
+      expect(useAppStore.getState().theme).toBe('system');
     });
   });
 

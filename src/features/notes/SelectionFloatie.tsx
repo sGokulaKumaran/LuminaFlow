@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/react';
+import { useDismissablePopover } from '../../hooks/useDismissablePopover';
 import {
   AlignCenter,
   AlignLeft,
@@ -45,6 +46,8 @@ export function SelectionFloatie({
     null,
   );
   const [openMenu, setOpenMenu] = useState<OpenSubmenu>(null);
+  const floatieRef = useRef<HTMLDivElement>(null);
+  useDismissablePopover(openMenu !== null, () => setOpenMenu(null), floatieRef);
   const [, setRenderTick] = useState(0);
 
   const updatePosition = useCallback(() => {
@@ -139,6 +142,7 @@ export function SelectionFloatie({
 
   return createPortal(
     <div
+      ref={floatieRef}
       data-testid="editor-bubble-menu"
       onMouseDown={(e) => {
         // Non-activating floatie (mirrors OneNote WS_EX_NOACTIVATE):

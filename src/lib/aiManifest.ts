@@ -64,6 +64,110 @@ export function readCloudModelsMap(): Record<string, string> {
   }
 }
 
+export interface ApiProviderPreset {
+  id: string;
+  label: string;
+  kind: 'openai_compat' | 'gemini' | 'anthropic';
+  baseUrl: string;
+  defaultModel: string;
+  keyOptional?: boolean;
+  placeholder: string;
+}
+
+export const API_PROVIDER_PRESETS: readonly ApiProviderPreset[] = [
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    kind: 'openai_compat',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    placeholder: 'sk-...',
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    kind: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-2.5-flash',
+    placeholder: 'AIza...',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    kind: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-3-5-sonnet-latest',
+    placeholder: 'sk-ant-...',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    kind: 'openai_compat',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash',
+    placeholder: 'sk-or-...',
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    kind: 'openai_compat',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    placeholder: 'gsk_...',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    kind: 'openai_compat',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    placeholder: 'sk-...',
+  },
+  {
+    id: 'nvidia_nim',
+    label: 'NVIDIA NIM',
+    kind: 'openai_compat',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'meta/llama-3.1-70b-instruct',
+    placeholder: 'nvapi-...',
+  },
+  {
+    id: 'grok',
+    label: 'xAI Grok',
+    kind: 'openai_compat',
+    baseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-3-mini',
+    placeholder: 'xai-...',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (Local)',
+    kind: 'openai_compat',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'llama3.2',
+    keyOptional: true,
+    placeholder: 'Optional (leave blank for local)',
+  },
+  {
+    id: 'lmstudio',
+    label: 'LM Studio (Local)',
+    kind: 'openai_compat',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    defaultModel: 'local-model',
+    keyOptional: true,
+    placeholder: 'Optional (leave blank for local)',
+  },
+  {
+    id: 'custom',
+    label: 'Custom OpenAI-Compatible',
+    kind: 'openai_compat',
+    baseUrl: '',
+    defaultModel: '',
+    keyOptional: true,
+    placeholder: 'API key (if required)',
+  },
+] as const;
+
 export interface CloudProviderMeta {
   id: 'gemini' | 'openrouter' | 'nvidia_nim' | 'grok';
   label: string;
@@ -218,7 +322,7 @@ export function guardStructuredOutput(original: string, candidate: string): stri
   const sentenceBreaks = (original.match(/[.?!;]/g) || []).length;
 
   if (
-    recall < 0.55 ||
+    recall < 0.60 ||
     (origTokens.size >= 3 && novelRatio > 0.55) ||
     (bulletLines <= 1 && sentenceBreaks >= 3)
   ) {

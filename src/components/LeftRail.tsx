@@ -1,6 +1,7 @@
 import {
   CheckSquare,
   FileText,
+  Monitor,
   Moon,
   PanelRight,
   Settings,
@@ -104,15 +105,21 @@ export function LeftRail() {
           data-testid="theme-toggle"
           aria-label="Toggle theme"
           title={
-            theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
+            theme === 'system'
+              ? 'Theme: System (click for Dark)'
+              : theme === 'dark'
+                ? 'Theme: Dark (click for Light)'
+                : 'Theme: Light (click for System)'
           }
           onClick={() => void toggleTheme()}
           className="w-full h-10 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-elevated/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-prism-cyan"
         >
-          {theme === 'dark' ? (
-            <Sun size={19} strokeWidth={1.5} />
-          ) : (
+          {theme === 'system' ? (
+            <Monitor size={19} strokeWidth={1.5} />
+          ) : theme === 'dark' ? (
             <Moon size={19} strokeWidth={1.5} />
+          ) : (
+            <Sun size={19} strokeWidth={1.5} />
           )}
         </button>
 

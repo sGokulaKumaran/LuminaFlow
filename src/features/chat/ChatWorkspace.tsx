@@ -15,7 +15,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { LuminaLogo } from '../../components/LuminaLogo';
-import { AI_MANIFEST, CLOUD_PROVIDER_CATALOG } from '../../lib/aiManifest';
+import { useDismissablePopover } from '../../hooks/useDismissablePopover';
+import { AI_MANIFEST } from '../../lib/aiManifest';
 import { useAiStore } from '../../stores/useAiStore';
 import { useAppStore } from '../../stores/useAppStore';
 import { useNotesStore } from '../../stores/useNotesStore';
@@ -34,14 +35,17 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
     {},
   );
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  useDismissablePopover(modelMenuOpen, () => setModelMenuOpen(false), modelMenuRef);
 
   const messages = useAiStore((s) => s.messages);
   const isStreaming = useAiStore((s) => s.isStreaming);
   const status = useAiStore((s) => s.status);
+  const externalProviders = useAiStore((s) => s.externalProviders);
   const selectedTarget = useAiStore((s) => s.selectedTarget);
-  const cloudModels = useAiStore((s) => s.cloudModels);
   const setSelectedTarget = useAiStore((s) => s.setSelectedTarget);
   const refreshStatus = useAiStore((s) => s.refreshStatus);
+  const loadExternalProviders = useAiStore((s) => s.loadExternalProviders);
   const error = useAiStore((s) => s.error);
   const sendMessage = useAiStore((s) => s.sendMessage);
   const stopStreaming = useAiStore((s) => s.stopStreaming);
@@ -59,7 +63,13 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
     if (!status) {
       void refreshStatus();
     }
-  }, [status, refreshStatus]);
+    void loadExternalProviders();
+  }, [status, refreshStatus, loadExternalProviders]);
+
+  const builtinReady = Boolean(
+    status?.local.binary_installed &&
+      (status.local.builtin_installed ?? status.local.model_installed),
+  );
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -320,8 +330,24 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
         <div
           className={`mx-auto mb-2 w-full ${compact ? 'px-3' : 'max-w-3xl px-4'}`}
         >
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
-            {error}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+            <span>{error}</span>
+            {selectedTarget.provider !== 'luminaflow' && (
+              <button
+                type="button"
+                data-testid="fallback-to-luminaflow-btn"
+                onClick={() =>
+                  setSelectedTarget({
+                    provider: 'luminaflow',
+                    label: AI_MANIFEST.brandName,
+                  })
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-prism-indigo px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+              >
+                <Sparkles size={11} />
+                <span>Switch to {AI_MANIFEST.brandName} (Offline)</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -367,7 +393,7 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                 <span>{attachNote ? 'Note Attached' : 'Attach Note'}</span>
               </button>
 
-              <div className="relative">
+              <div ref={modelMenuRef} className="relative">
                 <button
                   type="button"
                   data-testid="chat-model-switcher-btn"
@@ -415,59 +441,70 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                         <Sparkles size={12} />
                         <span>{AI_MANIFEST.brandName}</span>
                       </span>
-                      <span className="text-[10px] text-emerald-400">
-                        Offline
+                      <span className="inline-flex items-center gap-1 text-[10px]">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            builtinReady ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        <span
+                          className={
+                            builtinReady ? 'text-emerald-400' : 'text-amber-400'
+                          }
+                        >
+                          {builtinReady ? 'Ready' : 'Not Downloaded'}
+                        </span>
                       </span>
                     </button>
 
                     <div className="mt-1.5 border-t border-subtle px-2 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-                      Cloud APIs
+                      External APIs
                     </div>
-                    {CLOUD_PROVIDER_CATALOG.map((p) => {
-                      const configured =
-                        status?.cloud_providers.find((c) => c.provider === p.id)
-                          ?.configured ?? false;
-                      const isActive = selectedTarget.provider === p.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          data-testid={`select-model-${p.id}`}
-                          onClick={() => {
-                            if (!configured) {
+                    {externalProviders.length > 0 ? (
+                      externalProviders.map((p) => {
+                        const isActive = selectedTarget.provider === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            data-testid={`select-model-${p.id}`}
+                            onClick={() => {
+                              setSelectedTarget({
+                                provider: p.id,
+                                modelId: p.model_id,
+                                label: p.name,
+                              });
                               setModelMenuOpen(false);
-                              setActiveMode('settings');
-                              return;
-                            }
-                            setSelectedTarget({
-                              provider: p.id,
-                              modelId: cloudModels[p.id] || p.defaultModel,
-                              label: p.label,
-                            });
-                            setModelMenuOpen(false);
-                          }}
-                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                            isActive
-                              ? 'bg-prism-indigo/15 text-prism-cyan font-medium'
-                              : configured
-                                ? 'text-ink hover:bg-elevated'
-                                : 'text-ink-muted hover:bg-elevated/60'
-                          }`}
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <Cloud size={12} />
-                            <span>{p.label}</span>
-                          </span>
-                          <span className="text-[10px]">
-                            {configured ? (
-                              <span className="text-emerald-400">Ready</span>
-                            ) : (
-                              'Add key'
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
+                            }}
+                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                              isActive
+                                ? 'bg-prism-indigo/15 text-prism-cyan font-medium'
+                                : 'text-ink hover:bg-elevated'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <Cloud size={12} className="shrink-0" />
+                              <span className="truncate">{p.name}</span>
+                            </span>
+                            <span className="ml-2 shrink-0 text-[10px] text-emerald-400">
+                              API
+                            </span>
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="switcher-add-api-btn"
+                        onClick={() => {
+                          setModelMenuOpen(false);
+                          setActiveMode('settings');
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-ink-muted hover:bg-elevated hover:text-ink"
+                      >
+                        <span>+ Add API provider in Settings</span>
+                      </button>
+                    )}
 
                     {(status?.local.custom_models?.length ?? 0) > 0 && (
                       <>

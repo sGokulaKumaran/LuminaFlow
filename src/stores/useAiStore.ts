@@ -2,22 +2,31 @@ import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import {
   AI_MANIFEST,
+  CLOUD_MODELS_STORAGE_KEY,
   CLOUD_PROVIDER_CATALOG,
+  readCloudModelsMap,
+  readSelectedAiTarget,
+  TARGET_STORAGE_KEY,
 } from '../lib/aiManifest';
 import {
   aiChatStream,
   aiDeleteApiKey,
+  aiDeleteProvider,
   aiGetLocalConfig,
   aiGetStatus,
   aiImportLocalModel,
   aiInstallLocalModel,
+  aiListProviders,
   aiOpenModelsFolder,
+  aiSaveProvider,
   aiSetApiKey,
   aiStartLocalServer,
   aiStopLocalServer,
   aiTestCloudProvider,
   aiTestLocalConnection,
+  aiTestProvider,
   aiUpdateLocalConfig,
+  callBrowserExternalProvider,
   DEFAULT_LOCAL_AI_CONFIG,
   getBrowserDevApiKey,
   isTauriRuntime,
@@ -26,8 +35,10 @@ import type {
   AiActionProposal,
   AiSystemStatusDto,
   AiTargetSelection,
+  ExternalAiProviderDto,
   LocalAiConfigDto,
   LocalHealthResultDto,
+  SaveExternalProviderInput,
   TaskPriority,
 } from '../lib/types';
 import { parseCanvasDoc } from '../features/notes/FreestyleCanvas';
@@ -105,45 +116,12 @@ export function parseAiActionProposals(text: string): {
   return { cleanText, actions };
 }
 
-const TARGET_STORAGE_KEY = 'luminaflow_ai_target';
-const CLOUD_MODELS_STORAGE_KEY = 'luminaflow_cloud_models';
-
-const DEFAULT_TARGET: AiTargetSelection = {
-  provider: 'luminaflow',
-  label: AI_MANIFEST.brandName,
-};
-
-function loadInitialTarget(): AiTargetSelection {
-  try {
-    const raw = localStorage.getItem(TARGET_STORAGE_KEY);
-    if (!raw) return DEFAULT_TARGET;
-    const parsed = JSON.parse(raw) as AiTargetSelection;
-    if (parsed && parsed.provider && parsed.label) return parsed;
-  } catch {
-    // ignore
-  }
-  return DEFAULT_TARGET;
-}
-
-function loadInitialCloudModels(): Record<string, string> {
-  const defaults: Record<string, string> = {};
-  for (const p of CLOUD_PROVIDER_CATALOG) {
-    defaults[p.id] = p.defaultModel;
-  }
-  try {
-    const raw = localStorage.getItem(CLOUD_MODELS_STORAGE_KEY);
-    if (!raw) return defaults;
-    return { ...defaults, ...(JSON.parse(raw) as Record<string, string>) };
-  } catch {
-    return defaults;
-  }
-}
-
 interface AiStoreState {
   messages: ChatMessage[];
   isStreaming: boolean;
   status: AiSystemStatusDto | null;
   localConfig: LocalAiConfigDto;
+  externalProviders: ExternalAiProviderDto[];
   selectedTarget: AiTargetSelection;
   cloudModels: Record<string, string>;
   cloudHealth: Record<string, LocalHealthResultDto>;
@@ -153,6 +131,10 @@ interface AiStoreState {
 
   setSelectedTarget: (target: AiTargetSelection) => void;
   setCloudModel: (provider: string, modelId: string) => void;
+  loadExternalProviders: () => Promise<void>;
+  saveExternalProvider: (input: SaveExternalProviderInput) => Promise<void>;
+  deleteExternalProvider: (id: string) => Promise<void>;
+  testExternalProvider: (id: string) => Promise<LocalHealthResultDto | null>;
   testCloudProvider: (provider: string) => Promise<LocalHealthResultDto | null>;
   refreshStatus: () => Promise<void>;
   loadLocalConfig: () => Promise<void>;
@@ -179,8 +161,9 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
   isStreaming: false,
   status: null,
   localConfig: { ...DEFAULT_LOCAL_AI_CONFIG },
-  selectedTarget: loadInitialTarget(),
-  cloudModels: loadInitialCloudModels(),
+  externalProviders: [],
+  selectedTarget: readSelectedAiTarget(),
+  cloudModels: readCloudModelsMap(),
   cloudHealth: {},
   connectionHealth: null,
   installProgress: null,
@@ -206,6 +189,59 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
     const cur = get().selectedTarget;
     if (cur.provider === provider) {
       get().setSelectedTarget({ ...cur, modelId: modelId.trim() });
+    }
+  },
+
+  loadExternalProviders: async () => {
+    try {
+      const list = await aiListProviders();
+      set({ externalProviders: list });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  saveExternalProvider: async (input) => {
+    try {
+      const list = await aiSaveProvider(input);
+      set({ externalProviders: list, error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+  },
+
+  deleteExternalProvider: async (id) => {
+    try {
+      const list = await aiDeleteProvider(id);
+      set({ externalProviders: list, error: null });
+      if (get().selectedTarget.provider === id) {
+        get().setSelectedTarget({
+          provider: 'luminaflow',
+          label: AI_MANIFEST.brandName,
+        });
+      }
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  testExternalProvider: async (id) => {
+    try {
+      const res = await aiTestProvider(id);
+      set((s) => ({
+        cloudHealth: { ...s.cloudHealth, [id]: res },
+        error: null,
+      }));
+      return res;
+    } catch (err) {
+      const fail: LocalHealthResultDto = {
+        healthy: false,
+        latency_ms: 0,
+        message: err instanceof Error ? err.message : String(err),
+      };
+      set((s) => ({ cloudHealth: { ...s.cloudHealth, [id]: fail } }));
+      return fail;
     }
   },
 
@@ -490,6 +526,34 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
       activeBrowserAbort = controller;
       let accumulated = '';
       try {
+        const extProvider = get().externalProviders.find(
+          (p) => p.id === target.provider,
+        );
+        if (extProvider) {
+          const res = await callBrowserExternalProvider(
+            extProvider,
+            historyPayload,
+            cfg.system_prompt,
+            AI_MANIFEST.runtime.chatTemperature,
+            controller.signal,
+          );
+          const parsed = parseAiActionProposals(stripThinkTags(res.text));
+          set((s) => ({
+            isStreaming: false,
+            messages: s.messages.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: parsed.cleanText,
+                    actions: parsed.actions,
+                    provider: res.label,
+                  }
+                : m,
+            ),
+          }));
+          return;
+        }
+
         const cloudMeta = CLOUD_PROVIDER_CATALOG.find(
           (p) => p.id === target.provider,
         );

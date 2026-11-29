@@ -80,7 +80,7 @@ fn migrations_and_idempotency_test() {
     let reopened = DbState::open(&db_path).expect("re-open existing db");
     let conn = reopened.conn().expect("lock reopened db");
     let settings = get_settings_inner(&conn).expect("get settings after reopen");
-    assert_eq!(settings.theme, "dark");
+    assert_eq!(settings.theme, "system");
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn app_settings_defaults_and_partial_update_test() {
     let conn = db.conn().expect("lock db");
 
     let initial = get_settings_inner(&conn).expect("initial settings");
-    assert_eq!(initial.theme, "dark");
+    assert_eq!(initial.theme, "system");
     assert!(!initial.enable_local_models);
     assert!(!initial.enable_only_local_models);
     assert_eq!(initial.due_soon_minutes, 15);

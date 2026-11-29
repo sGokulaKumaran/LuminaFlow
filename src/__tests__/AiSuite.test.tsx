@@ -33,18 +33,29 @@ describe('LuminaFlow AI Suite (useAiStore, ChatWorkspace, SettingsWorkspace)', (
     expect(guarded).toContain('luminous.');
   });
 
-  it('sends a message in ChatWorkspace and provides the LuminaFlow AI model switcher without Qwen branding', async () => {
+  it('sends a message in ChatWorkspace, dismisses switcher on Escape/outside click, and hides Qwen branding', async () => {
     useAiStore.getState().clearMessages();
     render(<ChatWorkspace />);
 
-    // Clean model switcher replaces static Qwen pills
     expect(screen.queryByText(/Qwen/i)).not.toBeInTheDocument();
     const switcher = screen.getByTestId('chat-model-switcher-btn');
     fireEvent.click(switcher);
     expect(screen.getByTestId('chat-model-switcher-menu')).toBeInTheDocument();
     expect(screen.getByTestId('select-model-luminaflow')).toBeInTheDocument();
-    expect(screen.getByTestId('select-model-gemini')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('select-model-luminaflow'));
+
+    // Pressing Escape dismisses the model switcher popover
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(
+      screen.queryByTestId('chat-model-switcher-menu'),
+    ).not.toBeInTheDocument();
+
+    // Clicking outside dismisses the model switcher popover
+    fireEvent.click(switcher);
+    expect(screen.getByTestId('chat-model-switcher-menu')).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(
+      screen.queryByTestId('chat-model-switcher-menu'),
+    ).not.toBeInTheDocument();
 
     const input = screen.getByTestId('chat-composer-input');
     fireEvent.change(input, { target: { value: 'Plan my sprint' } });
@@ -56,26 +67,39 @@ describe('LuminaFlow AI Suite (useAiStore, ChatWorkspace, SettingsWorkspace)', (
     });
   });
 
-  it('renders production SettingsWorkspace with LuminaFlow AI specs, Cloud APIs, Custom GGUF import, and no developer controls', async () => {
+  it('renders production SettingsWorkspace with unified + Add API Provider, 3-way Theme selector, and no developer controls', async () => {
     render(<SettingsWorkspace />);
     expect(await screen.findByTestId('settings-workspace')).toBeInTheDocument();
     expect(screen.getByTestId('luminaflow-builtin-card')).toBeInTheDocument();
     expect(screen.getByTestId('download-luminaflow-btn')).toBeInTheDocument();
     expect(screen.getByTestId('test-local-ai-btn')).toBeInTheDocument();
     expect(screen.getByTestId('import-custom-gguf-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('settings-theme-toggle')).toBeInTheDocument();
+
+    // 3-way System / Dark / Light theme selector
+    expect(screen.getByTestId('settings-theme-system')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-theme-light')).toBeInTheDocument();
 
     // No internal model branding or developer-only controls exposed
     expect(screen.queryByText(/Qwen/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId('local-port-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('local-system-prompt-input')).not.toBeInTheDocument();
 
-    // Cloud APIs are directly visible & configurable
-    expect(screen.getByTestId('cloud-apis-section')).toBeInTheDocument();
-    expect(screen.getByText('Google Gemini')).toBeInTheDocument();
-    expect(screen.getByText('OpenRouter')).toBeInTheDocument();
-    expect(screen.getByTestId('cloud-key-input-gemini')).toBeInTheDocument();
-    expect(screen.getByTestId('cloud-model-input-gemini')).toBeInTheDocument();
+    // Unified "+ Add API Provider" flow (OpenAI / Gemini / Anthropic / Ollama / Custom)
+    fireEvent.click(screen.getByTestId('add-api-provider-btn'));
+    expect(screen.getByTestId('add-api-provider-form')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('preset-btn-anthropic'));
+    expect(
+      (screen.getByTestId('provider-name-input') as HTMLInputElement).value,
+    ).toBe('Anthropic Claude');
+    fireEvent.change(screen.getByTestId('provider-key-input'), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByTestId('save-api-provider-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Anthropic Claude')).toBeInTheDocument();
+    });
 
     // Test Connection shows health banner
     fireEvent.click(screen.getByTestId('test-local-ai-btn'));

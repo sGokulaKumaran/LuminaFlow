@@ -29,6 +29,18 @@ export function ExportModal() {
         : activeNotebookId;
 
   useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, closeModal]);
+
+  useEffect(() => {
     if (!open || !targetId) return;
     let cancelled = false;
     setLoading(true);
@@ -112,6 +124,9 @@ export function ExportModal() {
   return (
     <div
       data-testid="export-modal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeModal();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
     >
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-strong bg-surface shadow-prism">

@@ -53,6 +53,7 @@ import type {
   DeletedNotesDto,
   ExportNotesInput,
   ExportResultDto,
+  ExternalAiProviderDto,
   InlineAiAction,
   InlineAiResponse,
   NotebookDto,
@@ -62,6 +63,7 @@ import type {
   PageSummaryDto,
   PartialAppSettings,
   ProjectSummaryDto,
+  SaveExternalProviderInput,
   SearchNotesInput,
   SectionDto,
   StrategicGoalDto,
@@ -93,7 +95,7 @@ import {
 const SETTINGS_STORAGE_KEY = 'luminaflow-settings';
 
 export const DEFAULT_APP_SETTINGS: AppSettingsDto = {
-  theme: 'dark',
+  theme: 'system',
   enable_local_models: false,
   enable_only_local_models: false,
   due_soon_minutes: 15,
@@ -470,6 +472,204 @@ export async function exportNotes(
 }
 
 const DEV_KEYS_STORAGE = 'luminaflow_dev_api_keys';
+const DEV_PROVIDERS_STORAGE = 'luminaflow_dev_external_providers';
+
+function readDevProviders(): ExternalAiProviderDto[] {
+  try {
+    const raw = localStorage.getItem(DEV_PROVIDERS_STORAGE);
+    if (!raw) return [];
+    const keys = readDevApiKeys();
+    return (JSON.parse(raw) as ExternalAiProviderDto[]).map((p) => ({
+      ...p,
+      has_api_key: Boolean(keys[`provider_${p.id}`]?.trim()),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function writeDevProviders(list: ExternalAiProviderDto[]): void {
+  try {
+    localStorage.setItem(DEV_PROVIDERS_STORAGE, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export async function aiListProviders(): Promise<ExternalAiProviderDto[]> {
+  if (!isTauriRuntime()) {
+    return readDevProviders();
+  }
+  return invoke<ExternalAiProviderDto[]>('ai_list_providers');
+}
+
+export async function aiSaveProvider(
+  input: SaveExternalProviderInput,
+): Promise<ExternalAiProviderDto[]> {
+  if (!isTauriRuntime()) {
+    const id = input.id?.trim() || `ext-${Date.now()}`;
+    const list = readDevProviders();
+    const keys = readDevApiKeys();
+    if (input.api_key && input.api_key.trim()) {
+      keys[`provider_${id}`] = input.api_key.trim();
+      writeDevApiKeys(keys);
+    }
+    const entry: ExternalAiProviderDto = {
+      id,
+      name: input.name.trim(),
+      kind: input.kind,
+      base_url: input.base_url.trim().replace(/\/+$/, ''),
+      model_id: input.model_id.trim(),
+      has_api_key: Boolean(keys[`provider_${id}`]?.trim()),
+    };
+    const idx = list.findIndex((p) => p.id === id);
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    writeDevProviders(list);
+    return list;
+  }
+  return invoke<ExternalAiProviderDto[]>('ai_save_provider', { input });
+}
+
+export async function aiDeleteProvider(
+  id: string,
+): Promise<ExternalAiProviderDto[]> {
+  if (!isTauriRuntime()) {
+    const list = readDevProviders().filter((p) => p.id !== id);
+    writeDevProviders(list);
+    const keys = readDevApiKeys();
+    delete keys[`provider_${id}`];
+    writeDevApiKeys(keys);
+    return list;
+  }
+  return invoke<ExternalAiProviderDto[]>('ai_delete_provider', { id });
+}
+
+export async function callBrowserExternalProvider(
+  provider: ExternalAiProviderDto,
+  messages: Array<{ role: string; content: string }>,
+  system: string,
+  temperature: number,
+  signal?: AbortSignal,
+): Promise<{ text: string; label: string }> {
+  const apiKey = getBrowserDevApiKey(`provider_${provider.id}`);
+  const root = provider.base_url.trim().replace(/\/+$/, '');
+
+  if (provider.kind === 'gemini') {
+    if (!apiKey) throw new Error(`API key required for ${provider.name}.`);
+    const url = `${root}/models/${encodeURIComponent(provider.model_id)}:generateContent`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      signal,
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: messages.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        })),
+        generationConfig: { temperature },
+      }),
+    });
+    if (!resp.ok) throw new Error(`${provider.name} HTTP ${resp.status}`);
+    const data = (await resp.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    return {
+      text: data.candidates?.[0]?.content?.parts?.[0]?.text ?? '',
+      label: provider.name,
+    };
+  }
+
+  if (provider.kind === 'anthropic') {
+    if (!apiKey) throw new Error(`API key required for ${provider.name}.`);
+    const url = root.endsWith('/messages') ? root : `${root}/messages`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      signal,
+      body: JSON.stringify({
+        model: provider.model_id,
+        max_tokens: 2048,
+        temperature,
+        system,
+        messages: messages.map((m) => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content: m.content,
+        })),
+      }),
+    });
+    if (!resp.ok) throw new Error(`${provider.name} HTTP ${resp.status}`);
+    const data = (await resp.json()) as {
+      content?: Array<{ text?: string }>;
+    };
+    return { text: data.content?.[0]?.text ?? '', label: provider.name };
+  }
+
+  const url = root.endsWith('/chat/completions')
+    ? root
+    : `${root}/chat/completions`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify({
+      model: provider.model_id,
+      temperature,
+      stream: false,
+      messages: [{ role: 'system', content: system }, ...messages],
+    }),
+  });
+  if (!resp.ok) throw new Error(`${provider.name} HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return {
+    text: data.choices?.[0]?.message?.content ?? '',
+    label: provider.name,
+  };
+}
+
+export async function aiTestProvider(
+  id: string,
+): Promise<LocalHealthResultDto> {
+  if (!isTauriRuntime()) {
+    const started = performance.now();
+    const provider = readDevProviders().find((p) => p.id === id);
+    if (!provider) {
+      return { healthy: false, latency_ms: 0, message: 'Provider not found.' };
+    }
+    try {
+      const res = await callBrowserExternalProvider(
+        provider,
+        [{ role: 'user', content: 'Ping' }],
+        'Reply with OK.',
+        0,
+      );
+      return {
+        healthy: true,
+        latency_ms: Math.round(performance.now() - started),
+        message: `Connected to ${res.label} (${provider.model_id})`,
+      };
+    } catch (err) {
+      return {
+        healthy: false,
+        latency_ms: Math.round(performance.now() - started),
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return invoke<LocalHealthResultDto>('ai_test_provider', { id });
+}
 
 function readDevApiKeys(): Record<string, string> {
   try {
@@ -617,7 +817,8 @@ export async function runInlineAiAction(params: {
     params.action === 'rewrite' ||
     params.action === 'structure_meeting' ||
     params.action === 'structure_study' ||
-    params.action === 'structure_checklist';
+    params.action === 'structure_checklist' ||
+    params.action === 'extract_todos';
   const temp = isStructureAction
     ? AI_MANIFEST.runtime.structureTemperature
     : AI_MANIFEST.runtime.chatTemperature;
@@ -632,7 +833,31 @@ export async function runInlineAiAction(params: {
     const prompt = buildBrowserInlinePrompt(params.action, params.text);
     const provider = params.selectedProvider || 'luminaflow';
 
-    // Cloud provider selected in browser dev mode
+    // User-added external provider in browser dev mode
+    const extProvider = readDevProviders().find((p) => p.id === provider);
+    if (extProvider) {
+      const res = await callBrowserExternalProvider(
+        extProvider,
+        [{ role: 'user', content: prompt.user }],
+        prompt.system,
+        temp,
+      );
+      const finalText =
+        isStructureAction && params.action !== 'extract_todos'
+          ? guardStructuredOutput(params.text, res.text)
+          : stripThinkTagsFromManifest(res.text);
+      return {
+        status: 'completed',
+        result: {
+          action: params.action,
+          text: finalText,
+          provider: res.label,
+          is_local: false,
+        },
+      };
+    }
+
+    // Legacy cloud provider selected in browser dev mode
     if (CLOUD_PROVIDER_CATALOG.some((p) => p.id === provider)) {
       const res = await callBrowserCloudOnce(
         provider,
@@ -641,9 +866,10 @@ export async function runInlineAiAction(params: {
         prompt.user,
         temp,
       );
-      const finalText = isStructureAction
-        ? guardStructuredOutput(params.text, res.text)
-        : stripThinkTagsFromManifest(res.text);
+      const finalText =
+        isStructureAction && params.action !== 'extract_todos'
+          ? guardStructuredOutput(params.text, res.text)
+          : stripThinkTagsFromManifest(res.text);
       return {
         status: 'completed',
         result: {
@@ -717,6 +943,8 @@ export async function runInlineAiAction(params: {
         text: result.text,
         provider: result.provider,
         is_local:
+          params.selectedProvider === 'luminaflow' ||
+          params.selectedProvider === 'local_custom' ||
           result.provider === AI_MANIFEST.brandName ||
           result.provider.startsWith('local'),
       },

@@ -15,9 +15,23 @@ import type {
 
 const THEME_STORAGE_KEY = 'luminaflow-theme';
 
+export function resolveEffectiveTheme(theme: ThemeMode): 'dark' | 'light' {
+  if (theme === 'dark' || theme === 'light') return theme;
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function'
+  ) {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
+  }
+  return 'dark';
+}
+
 export function applyThemeToDom(theme: ThemeMode): void {
+  const effective = resolveEffectiveTheme(theme);
   if (typeof document !== 'undefined') {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.classList.toggle('dark', effective === 'dark');
   }
   if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
     try {
@@ -57,7 +71,7 @@ export interface AppStore extends AppStateSnapshot {
 
 export const INITIAL_APP_STATE: AppStateSnapshot = {
   activeMode: 'notes',
-  theme: 'dark',
+  theme: 'system',
   settings: { ...DEFAULT_APP_SETTINGS },
   hydrated: false,
   aiSlideOverOpen: false,
@@ -87,7 +101,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   toggleTheme: async () => {
-    const nextTheme: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
+    const cur = get().theme;
+    const nextTheme: ThemeMode =
+      cur === 'system' ? 'dark' : cur === 'dark' ? 'light' : 'system';
     await get().setTheme(nextTheme);
   },
 
@@ -132,4 +148,17 @@ export function resetAppStore(): void {
     settings: { ...DEFAULT_APP_SETTINGS },
   });
   applyThemeToDom(INITIAL_APP_STATE.theme);
+}
+
+// Keep DOM synced live when Windows / OS theme changes and user chose 'system'
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  const media = window.matchMedia('(prefers-color-scheme: dark)');
+  const onOsThemeChange = () => {
+    if (useAppStore.getState().theme === 'system') {
+      applyThemeToDom('system');
+    }
+  };
+  if (typeof media.addEventListener === 'function') {
+    media.addEventListener('change', onOsThemeChange);
+  }
 }

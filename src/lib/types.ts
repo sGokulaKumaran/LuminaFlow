@@ -1,5 +1,5 @@
 export type AppMode = 'notes' | 'todo' | 'chat' | 'settings';
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'system' | 'dark' | 'light';
 export type AiStatus = 'idle' | 'thinking' | 'streaming';
 
 export interface AppSettingsDto {
@@ -276,13 +276,27 @@ export interface LocalHealthResultDto {
   message: string;
 }
 
-export type AiProviderId =
-  | 'luminaflow'
-  | 'local_custom'
-  | 'gemini'
-  | 'openrouter'
-  | 'nvidia_nim'
-  | 'grok';
+export type ExternalProviderKind = 'openai_compat' | 'gemini' | 'anthropic';
+
+export interface ExternalAiProviderDto {
+  id: string;
+  name: string;
+  kind: ExternalProviderKind;
+  base_url: string;
+  model_id: string;
+  has_api_key: boolean;
+}
+
+export interface SaveExternalProviderInput {
+  id?: string;
+  name: string;
+  kind: ExternalProviderKind;
+  base_url: string;
+  model_id: string;
+  api_key?: string;
+}
+
+export type AiProviderId = string;
 
 export interface AiTargetSelection {
   provider: AiProviderId;

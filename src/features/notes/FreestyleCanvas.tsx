@@ -51,6 +51,7 @@ import {
   strokeIntersectsLasso,
   type Point2D,
 } from './inkUtils';
+import { useDismissablePopover } from '../../hooks/useDismissablePopover';
 import { TipTapEditor } from './TipTapEditor';
 
 type CanvasTool =
@@ -374,6 +375,10 @@ function FreestyleCanvasInner({
   const [zoom, setZoom] = useState<number>(1);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
+  const tagMenuRef = useRef<HTMLDivElement>(null);
+  const linkMenuRef = useRef<HTMLDivElement>(null);
+  useDismissablePopover(tagMenuOpen, () => setTagMenuOpen(false), tagMenuRef);
+  useDismissablePopover(linkMenuOpen, () => setLinkMenuOpen(false), linkMenuRef);
   const [activeContainerId, setActiveContainerId] = useState<string | null>(
     () => parseCanvasDoc(contentJson).containers[0]?.id ?? null,
   );
@@ -1585,7 +1590,7 @@ function FreestyleCanvasInner({
             ))}
           </select>
 
-          <div className="relative">
+          <div ref={tagMenuRef} className="relative">
             <button
               type="button"
               data-testid="note-tag-menu-btn"
@@ -1641,7 +1646,7 @@ function FreestyleCanvasInner({
             )}
           </div>
 
-          <div className="relative">
+          <div ref={linkMenuRef} className="relative">
             <button
               type="button"
               data-testid="insert-page-link-btn"

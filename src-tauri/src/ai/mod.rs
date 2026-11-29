@@ -1,5 +1,6 @@
 pub mod local_sidecar;
 pub mod prompts;
+pub mod providers;
 pub mod router;
 pub mod vault;
 
@@ -8,12 +9,16 @@ use tauri::{ipc::Channel, AppHandle, State};
 
 use local_sidecar::{
     check_server_health, get_local_status, import_custom_gguf, install_default_local_ai,
-    load_local_config, open_models_folder, save_local_config, start_server, stop_server,
-    wait_for_server_ready, LocalAiConfig, LocalAiStatus, LocalHealthResult,
+    load_local_config, load_manifest, open_models_folder, save_local_config, start_server,
+    stop_server, wait_for_server_ready, LocalAiConfig, LocalAiStatus, LocalHealthResult,
+};
+use providers::{
+    delete_external_provider, list_external_providers, save_external_provider, ExternalAiProvider,
+    SaveExternalProviderInput,
 };
 use router::{
-    default_system_prompt, route_and_stream, run_inline_once, test_cloud_provider, AiRouterState,
-    AiStreamEvent, ChatMessageInput,
+    default_system_prompt, route_and_stream, run_inline_once, test_cloud_provider,
+    test_external_provider, AiRouterState, AiStreamEvent, ChatMessageInput,
 };
 use vault::{delete_api_key, list_provider_statuses, set_api_key, ProviderKeyStatus};
 
@@ -122,6 +127,28 @@ pub fn ai_delete_api_key(provider: String) -> Result<Vec<ProviderKeyStatus>, Str
 }
 
 #[tauri::command]
+pub fn ai_list_providers() -> Vec<ExternalAiProvider> {
+    list_external_providers()
+}
+
+#[tauri::command]
+pub fn ai_save_provider(
+    input: SaveExternalProviderInput,
+) -> Result<Vec<ExternalAiProvider>, String> {
+    save_external_provider(input)
+}
+
+#[tauri::command]
+pub fn ai_delete_provider(id: String) -> Result<Vec<ExternalAiProvider>, String> {
+    delete_external_provider(&id)
+}
+
+#[tauri::command]
+pub async fn ai_test_provider(id: String) -> LocalHealthResult {
+    test_external_provider(&id).await
+}
+
+#[tauri::command]
 pub async fn ai_test_cloud_provider(
     provider: String,
     model: Option<String>,
@@ -140,13 +167,14 @@ pub async fn ai_chat_stream(
     selected_model: Option<String>,
     on_event: Channel<AiStreamEvent>,
 ) -> Result<String, String> {
+    let default_port = load_manifest().runtime.port;
     route_and_stream(
         &state,
         default_system_prompt(),
         messages,
         enable_local,
         enable_only_local,
-        local_port.unwrap_or(11435),
+        local_port.unwrap_or(default_port),
         selected_provider.as_deref(),
         selected_model.as_deref(),
         &on_event,
@@ -165,13 +193,14 @@ pub async fn ai_inline_action(
     selected_provider: Option<String>,
     selected_model: Option<String>,
 ) -> Result<InlineAiResponse, String> {
+    let default_port = load_manifest().runtime.port;
     let (result_text, provider) = run_inline_once(
         &state,
         &action,
         &text,
         enable_local,
         enable_only_local,
-        local_port.unwrap_or(11435),
+        local_port.unwrap_or(default_port),
         selected_provider.as_deref(),
         selected_model.as_deref(),
     )

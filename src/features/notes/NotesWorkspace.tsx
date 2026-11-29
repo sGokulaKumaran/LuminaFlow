@@ -35,6 +35,7 @@ import type {
   PageOrderUpdate,
   PageSummaryDto,
 } from '../../lib/types';
+import { useDismissablePopover } from '../../hooks/useDismissablePopover';
 import { useAiStore } from '../../stores/useAiStore';
 import { useNotesStore } from '../../stores/useNotesStore';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -186,6 +187,12 @@ export function NotesWorkspace() {
   const [renamePageTitle, setRenamePageTitle] = useState('');
   const [isStructuring, setIsStructuring] = useState(false);
   const [structureMenuOpen, setStructureMenuOpen] = useState(false);
+  const structureMenuRef = useRef<HTMLDivElement>(null);
+  useDismissablePopover(
+    structureMenuOpen,
+    () => setStructureMenuOpen(false),
+    structureMenuRef,
+  );
 
   const handleStructureNote = async (
     styleAction: InlineAiAction = 'structure',
@@ -1433,7 +1440,7 @@ export function NotesWorkspace() {
                   >
                     <Keyboard size={13} strokeWidth={1.5} />
                   </button>
-                  <div className="relative inline-flex items-center">
+                  <div ref={structureMenuRef} className="relative inline-flex items-center">
                     <button
                       type="button"
                       data-testid="structure-note-btn"

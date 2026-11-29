@@ -292,7 +292,7 @@ pub fn guard_structured_output(original: &str, candidate: &str) -> String {
         .filter(|c| matches!(c, '.' | '?' | '!' | ';'))
         .count();
 
-    if recall < 0.55
+    if recall < 0.60
         || (orig_tokens.len() >= 3 && novel_ratio > 0.55)
         || (bullet_lines <= 1 && sentence_breaks >= 3)
     {
