@@ -1265,3 +1265,67 @@ export function fallbackReorderPages(sectionId: string, updates: PageOrderUpdate
     }),
   });
 }
+
+export function fallbackCopyPageToSection(
+  pageId: string,
+  targetSectionId: string,
+): PageDetailDto {
+  const store = readStore();
+  const source = store.pages.find((p) => p.id === pageId && !p.deleted_at);
+  if (!source) throw new Error(`Page '${pageId}' not found`);
+  if (!store.sections.some((s) => s.id === targetSectionId && !s.deleted_at)) {
+    throw new Error(`Section '${targetSectionId}' not found`);
+  }
+  const newTitle =
+    source.section_id === targetSectionId ? `${source.title} (Copy)` : source.title;
+  const created = fallbackCreatePage({
+    section_id: targetSectionId,
+    parent_page_id: null,
+    title: newTitle,
+    content_json: source.content_json,
+    plain_text: source.plain_text,
+  });
+  const tags = getTagsForPage(store, source.id);
+  if (tags.length > 0) {
+    fallbackSetPageTags(created.id, tags);
+  }
+  return fallbackGetPage(created.id);
+}
+
+export function fallbackMovePageToSection(
+  pageId: string,
+  targetSectionId: string,
+): PageDetailDto {
+  const store = readStore();
+  const source = store.pages.find((p) => p.id === pageId && !p.deleted_at);
+  if (!source) throw new Error(`Page '${pageId}' not found`);
+  if (!store.sections.some((s) => s.id === targetSectionId && !s.deleted_at)) {
+    throw new Error(`Section '${targetSectionId}' not found`);
+  }
+  if (source.section_id === targetSectionId) {
+    return toPageDetail(store, source);
+  }
+  const toMove = new Set<string>([pageId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const p of store.pages) {
+      if (!p.deleted_at && p.parent_page_id && toMove.has(p.parent_page_id) && !toMove.has(p.id)) {
+        toMove.add(p.id);
+        changed = true;
+      }
+    }
+  }
+  const now = nowIso();
+  const nextPages = store.pages.map((p) => {
+    if (!toMove.has(p.id)) return p;
+    return {
+      ...p,
+      section_id: targetSectionId,
+      parent_page_id: p.id === pageId ? null : p.parent_page_id,
+      updated_at: now,
+    };
+  });
+  writeStore({ ...store, pages: nextPages });
+  return fallbackGetPage(pageId);
+}

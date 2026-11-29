@@ -191,6 +191,23 @@ pub fn extract_plain_text_from_tiptap(value: &serde_json::Value) -> String {
         }
     }
 
+    if value.get("type").and_then(|t| t.as_str()) == Some("onenote_canvas") {
+        let mut parts = Vec::new();
+        if let Some(containers) = value.get("containers").and_then(|c| c.as_array()) {
+            for container in containers {
+                if let Some(doc) = container.get("content") {
+                    let mut buf = String::new();
+                    walk(doc, &mut buf);
+                    let trimmed = buf.trim().to_string();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed);
+                    }
+                }
+            }
+        }
+        return parts.join("\n");
+    }
+
     let mut buf = String::new();
     walk(value, &mut buf);
     buf.trim().to_string()
@@ -1960,6 +1977,95 @@ pub fn reorder_pages(
 ) -> Result<(), AppError> {
     let conn = state.conn()?;
     reorder_pages_inner(&conn, section_id, updates)
+}
+
+pub fn copy_page_to_section_inner(
+    conn: &Connection,
+    page_id: String,
+    target_section_id: String,
+) -> Result<PageDetailDto, AppError> {
+    ensure_section_exists(conn, &target_section_id)?;
+    let source = get_page_inner(conn, page_id.clone())?;
+    let new_title = if source.section_id == target_section_id {
+        format!("{} (Copy)", source.title)
+    } else {
+        source.title.clone()
+    };
+
+    let created = create_page_inner(
+        conn,
+        target_section_id.clone(),
+        None,
+        Some(new_title),
+        Some(source.content_json.clone()),
+        Some(source.plain_text.clone()),
+    )?;
+
+    if !source.tags.is_empty() {
+        let _ = set_page_tags_inner(conn, created.id.clone(), source.tags.clone())?;
+    }
+
+    get_page_inner(conn, created.id)
+}
+
+pub fn move_page_to_section_inner(
+    conn: &Connection,
+    page_id: String,
+    target_section_id: String,
+) -> Result<PageDetailDto, AppError> {
+    ensure_section_exists(conn, &target_section_id)?;
+    let source = get_page_inner(conn, page_id.clone())?;
+    if source.section_id == target_section_id {
+        return Ok(source);
+    }
+
+    let descendants = collect_page_descendants(conn, &page_id, false)?;
+    let next_order: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1
+         FROM pages
+         WHERE section_id = ?1 AND parent_page_id IS NULL AND deleted_at IS NULL",
+        params![&target_section_id],
+        |r| r.get(0),
+    )?;
+    let now = now_utc_iso();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE pages
+         SET section_id = ?2, parent_page_id = NULL, sort_order = ?3, updated_at = ?4
+         WHERE id = ?1",
+        params![&page_id, &target_section_id, next_order, &now],
+    )?;
+    for child_id in descendants.iter().skip(1) {
+        tx.execute(
+            "UPDATE pages SET section_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![child_id, &target_section_id, &now],
+        )?;
+    }
+    for pid in &descendants {
+        reindex_page_fts(&tx, pid)?;
+    }
+    tx.commit()?;
+    get_page_inner(conn, page_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn copy_page_to_section(
+    state: State<'_, DbState>,
+    page_id: String,
+    target_section_id: String,
+) -> Result<PageDetailDto, AppError> {
+    let conn = state.conn()?;
+    copy_page_to_section_inner(&conn, page_id, target_section_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn move_page_to_section(
+    state: State<'_, DbState>,
+    page_id: String,
+    target_section_id: String,
+) -> Result<PageDetailDto, AppError> {
+    let conn = state.conn()?;
+    move_page_to_section_inner(&conn, page_id, target_section_id)
 }
 
 #[cfg(test)]

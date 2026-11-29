@@ -183,6 +183,40 @@ export interface DeleteConfirmTarget {
   permanent?: boolean;
 }
 
+export type CanvasShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'arrow';
+
+export interface CanvasContainer {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  content: Record<string, unknown>;
+}
+
+export interface CanvasShape {
+  id: string;
+  kind: CanvasShapeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+}
+
+export interface CanvasStroke {
+  id: string;
+  points: Array<{ x: number; y: number }>;
+  color: string;
+  width: number;
+}
+
+export interface OneNoteCanvasDoc {
+  type: 'onenote_canvas';
+  containers: CanvasContainer[];
+  shapes: CanvasShape[];
+  strokes: CanvasStroke[];
+}
+
 export interface SearchNotesInput {
   query: string;
   notebook_id?: string;

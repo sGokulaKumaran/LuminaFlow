@@ -14,6 +14,7 @@
 | T-002 | `[x]` | Tactical To-Do UI (Smart Views, List & Kanban) | T-001 |
 | T-002A | `[x]` | OneNote Vertical Notebook UI & Soft-Delete Trash | T-001 |
 | T-002B | `[x]` | OneNote Shortcuts & To-Do UX Overhaul (Logbook, Undo, Trash) | T-001, T-002, T-002A |
+| T-002C | `[x]` | OneNote Freestyle Infinite Canvas, Shapes & Copy/Move Page | T-002A, T-002B |
 | T-003 | `[ ]` | Strategic Plan UI & Visual Graph Suite | T-001, T-002 |
 | T-004 | `[ ]` | Windows System Tray & Dual-Cadence Notification Scheduler | T-001 |
 | T-005 | `[ ]` | Credential Vault (`keyring`) & Hybrid Cloud AI Auto-Router (Rust) | T-001 |
@@ -72,6 +73,18 @@
 - **Acceptance Criteria:**
   - `cargo test` in `src-tauri/`, `npm test`, and `npm run build` pass with zero errors.
 - **Notes:** Completed 2026-11-28 — `cargo test` (20/20), `npm test` (28/28), and `npm run build` passed.
+
+### T-002C: OneNote Freestyle Infinite Canvas, Shapes & Copy/Move Page
+- **Status:** `[x]` Done
+- **Depends On:** T-002A, T-002B
+- **Context Pointers:** `src-tauri/src/notes/mod.rs`, `src/features/notes/FreestyleCanvas.tsx`, `src/features/notes/MoveOrCopyPageModal.tsx`, `src/features/notes/NotesWorkspace.tsx`, `src/features/notes/NoteContextMenu.tsx`, `src/stores/useNotesStore.ts`
+- **Functionality & Scope:**
+  - Upgrade page editor to a OneNote-style Freestyle Infinite Canvas (`FreestyleCanvas.tsx`): click anywhere to create draggable, width-resizable Note Containers (TipTap), plus Shapes (`Rectangle`, `Circle`, `Triangle`, `Line`, `Arrow`) and Freehand Ink strokes; auto-migrate legacy TipTap docs.
+  - Add `copy_page_to_section` and `move_page_to_section` (Rust + fallback + `MoveOrCopyPageModal` + `Ctrl+C`/`Ctrl+V`/`Ctrl+Alt+M`).
+  - Add `{ capture: true }` + browser-safe `Alt+N`/`Alt+Shift+N`/`Alt+T`/`Alt+]`/`Alt+[` shortcut aliases so shortcuts work on both `localhost` and Tauri desktop.
+- **Acceptance Criteria:**
+  - `cargo test` in `src-tauri/`, `npm test`, and `npm run build` pass with zero errors.
+- **Notes:** Completed 2026-11-29 — `cargo test` (20/20), `npm test` (28/28), and `npm run build` passed.
 
 ### T-003: Strategic Plan UI & Visual Graph Suite
 - **Status:** `[ ]` Pending

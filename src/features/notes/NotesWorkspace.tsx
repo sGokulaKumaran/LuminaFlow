@@ -31,9 +31,10 @@ import { useNotesStore } from '../../stores/useNotesStore';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { DeletedNotesModal } from './DeletedNotesModal';
 import { ExportModal } from './ExportModal';
+import { FreestyleCanvas } from './FreestyleCanvas';
+import { MoveOrCopyPageModal } from './MoveOrCopyPageModal';
 import { NoteContextMenu, type ContextMenuState } from './NoteContextMenu';
 import { NotesShortcutsModal } from './NotesShortcutsModal';
-import { TipTapEditor } from './TipTapEditor';
 
 interface PageTreeNode {
   page: PageSummaryDto;
@@ -145,6 +146,10 @@ export function NotesWorkspace() {
     (s) => s.requestDeleteConfirmation,
   );
   const openDeletedNotesModal = useNotesStore((s) => s.openDeletedNotesModal);
+  const copiedPageId = useNotesStore((s) => s.copiedPageId);
+  const copyPage = useNotesStore((s) => s.copyPage);
+  const pastePage = useNotesStore((s) => s.pastePage);
+  const openMoveOrCopyModal = useNotesStore((s) => s.openMoveOrCopyModal);
 
   const [notebooksPaneCollapsed, setNotebooksPaneCollapsed] = useState(false);
   const [pagesPaneCollapsed, setPagesPaneCollapsed] = useState(false);
@@ -195,6 +200,7 @@ export function NotesWorkspace() {
         state.deleteConfirmTarget ||
         state.deletedNotesModalOpen ||
         state.exportModalOpen ||
+        state.moveOrCopyTarget ||
         shortcutsOpen
       ) {
         return;
@@ -203,7 +209,10 @@ export function NotesWorkspace() {
       const mod = e.ctrlKey || e.metaKey;
       const key = (e.key ?? '').toLowerCase();
 
-      if (mod && e.shiftKey && e.altKey && key === 'n') {
+      if (
+        (mod && e.shiftKey && e.altKey && key === 'n') ||
+        (!mod && e.altKey && e.shiftKey && key === 'n')
+      ) {
         if (state.activeSectionId && state.activePageId) {
           e.preventDefault();
           void state.createPage(state.activeSectionId, state.activePageId, 'Subpage');
@@ -211,7 +220,10 @@ export function NotesWorkspace() {
         return;
       }
 
-      if (mod && !e.shiftKey && !e.altKey && key === 'n') {
+      if (
+        (mod && !e.shiftKey && !e.altKey && key === 'n') ||
+        (!mod && e.altKey && !e.shiftKey && key === 'n')
+      ) {
         if (state.activeSectionId) {
           e.preventDefault();
           void state.createPage(state.activeSectionId, null, 'Untitled Page');
@@ -219,7 +231,10 @@ export function NotesWorkspace() {
         return;
       }
 
-      if (mod && !e.shiftKey && !e.altKey && key === 't') {
+      if (
+        (mod && !e.shiftKey && !e.altKey && key === 't') ||
+        (!mod && e.altKey && !e.shiftKey && key === 't')
+      ) {
         if (state.activeNotebookId) {
           e.preventDefault();
           setNotebooksPaneCollapsed(false);
@@ -227,6 +242,34 @@ export function NotesWorkspace() {
           setNewSectionTitle('');
         }
         return;
+      }
+
+      if (mod && e.altKey && key === 'm') {
+        if (state.activePage) {
+          e.preventDefault();
+          void state.openMoveOrCopyModal(state.activePage.id, state.activePage.title);
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && (key === 'c' || key === 'v')) {
+        const target = e.target as HTMLElement | null;
+        const tagName = target?.tagName?.toLowerCase();
+        const inEditor =
+          tagName === 'input' ||
+          tagName === 'textarea' ||
+          target?.isContentEditable ||
+          Boolean(target?.closest('.ProseMirror'));
+        if (!inEditor) {
+          if (key === 'c' && state.activePageId) {
+            e.preventDefault();
+            state.copyPage(state.activePageId);
+          } else if (key === 'v' && state.copiedPageId && state.activeSectionId) {
+            e.preventDefault();
+            void state.pastePage(state.activeSectionId);
+          }
+          return;
+        }
       }
 
       if (mod && e.altKey && key === ']') {
@@ -260,12 +303,16 @@ export function NotesWorkspace() {
         return;
       }
 
-      if (mod && key === 'tab' && state.activeNotebookId) {
+      if (
+        ((mod && key === 'tab') || (!mod && e.altKey && (key === ']' || key === '['))) &&
+        state.activeNotebookId
+      ) {
         const secs = state.sectionsByNotebook[state.activeNotebookId] ?? [];
         if (secs.length > 1 && state.activeSectionId) {
           e.preventDefault();
           const idx = secs.findIndex((s) => s.id === state.activeSectionId);
-          const nextIdx = e.shiftKey
+          const prev = e.shiftKey || key === '[';
+          const nextIdx = prev
             ? (idx - 1 + secs.length) % secs.length
             : (idx + 1) % secs.length;
           void state.selectSection(secs[nextIdx].id, state.activeNotebookId);
@@ -341,8 +388,8 @@ export function NotesWorkspace() {
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [shortcutsOpen]);
 
   useEffect(() => {
@@ -1392,7 +1439,7 @@ export function NotesWorkspace() {
               </div>
             </header>
 
-            <TipTapEditor
+            <FreestyleCanvas
               pageId={activePage.id}
               contentJson={activePage.content_json}
               onChange={(contentJson, plainText) =>
@@ -1430,6 +1477,7 @@ export function NotesWorkspace() {
       <ExportModal />
       <DeleteConfirmModal />
       <DeletedNotesModal />
+      <MoveOrCopyPageModal />
       <NotesShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
@@ -1482,6 +1530,22 @@ export function NotesWorkspace() {
         onPromoteSubpage={() => {
           if (contextMenu?.kind === 'page') {
             void promoteSubpage(contextMenu.id);
+          }
+        }}
+        onCopyPage={() => {
+          if (contextMenu?.kind === 'page') {
+            copyPage(contextMenu.id);
+          }
+        }}
+        onPastePage={() => {
+          if (contextMenu?.kind === 'section') {
+            void pastePage(contextMenu.id);
+          }
+        }}
+        canPastePage={Boolean(copiedPageId)}
+        onMoveOrCopyPage={() => {
+          if (contextMenu?.kind === 'page') {
+            void openMoveOrCopyModal(contextMenu.id, contextMenu.title);
           }
         }}
         onDelete={() => {

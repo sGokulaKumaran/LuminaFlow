@@ -2,7 +2,10 @@ import { useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ClipboardPaste,
+  Copy,
   FilePlus,
+  FolderInput,
   FolderPlus,
   Pencil,
   Trash2,
@@ -59,6 +62,10 @@ interface NoteContextMenuProps {
   onAddSubpage?: () => void;
   onMakeSubpage?: () => void;
   onPromoteSubpage?: () => void;
+  onCopyPage?: () => void;
+  onPastePage?: () => void;
+  canPastePage?: boolean;
+  onMoveOrCopyPage?: () => void;
   onDelete: () => void;
 }
 
@@ -72,6 +79,10 @@ export function NoteContextMenu({
   onAddSubpage,
   onMakeSubpage,
   onPromoteSubpage,
+  onCopyPage,
+  onPastePage,
+  canPastePage,
+  onMoveOrCopyPage,
   onDelete,
 }: NoteContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -136,18 +147,34 @@ export function NoteContextMenu({
       )}
 
       {menu.kind === 'section' && onNewPage && (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onNewPage();
-            onClose();
-          }}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink-secondary hover:bg-elevated hover:text-ink"
-        >
-          <FilePlus size={13} strokeWidth={1.5} />
-          <span>New Page</span>
-        </button>
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onNewPage();
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink-secondary hover:bg-elevated hover:text-ink"
+          >
+            <FilePlus size={13} strokeWidth={1.5} />
+            <span>New Page</span>
+          </button>
+          {canPastePage && onPastePage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onPastePage();
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink-secondary hover:bg-elevated hover:text-ink"
+            >
+              <ClipboardPaste size={13} strokeWidth={1.5} />
+              <span>Paste Page</span>
+            </button>
+          )}
+        </>
       )}
 
       {menu.kind === 'page' && (
@@ -192,6 +219,34 @@ export function NoteContextMenu({
             >
               <ArrowLeft size={13} strokeWidth={1.5} />
               <span>Promote Subpage</span>
+            </button>
+          )}
+          {onCopyPage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onCopyPage();
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink-secondary hover:bg-elevated hover:text-ink"
+            >
+              <Copy size={13} strokeWidth={1.5} />
+              <span>Copy Page</span>
+            </button>
+          )}
+          {onMoveOrCopyPage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onMoveOrCopyPage();
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink-secondary hover:bg-elevated hover:text-ink"
+            >
+              <FolderInput size={13} strokeWidth={1.5} />
+              <span>Move or Copy...</span>
             </button>
           )}
         </>

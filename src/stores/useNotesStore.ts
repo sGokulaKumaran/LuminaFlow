@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import {
+  copyPageToSection,
   createNotebook,
   createPage,
   createSection,
@@ -14,6 +15,7 @@ import {
   listNotebooks,
   listPages,
   listSections,
+  movePageToSection,
   permanentDeleteNotebook,
   permanentDeletePage,
   permanentDeleteSection,
@@ -92,6 +94,8 @@ export interface NotesStateSnapshot {
   deletedNotes: DeletedNotesDto;
   deletedNotesModalOpen: boolean;
   deleteConfirmTarget: DeleteConfirmTarget | null;
+  copiedPageId: string | null;
+  moveOrCopyTarget: { pageId: string; title: string } | null;
 }
 
 export interface NotesStore extends NotesStateSnapshot {
@@ -161,6 +165,11 @@ export interface NotesStore extends NotesStateSnapshot {
   closeDeletedNotesModal: () => void;
   restoreDeletedItem: (kind: 'notebook' | 'section' | 'page', id: string) => Promise<void>;
   emptyDeletedNotes: () => Promise<void>;
+  copyPage: (pageId: string) => void;
+  pastePage: (targetSectionId?: string) => Promise<PageDetailDto | null>;
+  movePage: (pageId: string, targetSectionId: string) => Promise<PageDetailDto | null>;
+  openMoveOrCopyModal: (pageId: string, title: string) => Promise<void>;
+  closeMoveOrCopyModal: () => void;
   clearError: () => void;
 }
 
@@ -199,6 +208,8 @@ export const INITIAL_NOTES_STATE: NotesStateSnapshot = {
   deletedNotes: { notebooks: [], sections: [], pages: [] },
   deletedNotesModalOpen: false,
   deleteConfirmTarget: null,
+  copiedPageId: null,
+  moveOrCopyTarget: null,
 };
 
 function expandAncestorsForPage(
@@ -1111,6 +1122,58 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     await emptyDeletedNotes();
     await get().refreshDeletedNotes();
   },
+
+  copyPage: (pageId) => set({ copiedPageId: pageId }),
+
+  pastePage: async (targetSectionId) => {
+    const sourceId = get().copiedPageId;
+    const destSection = targetSectionId ?? get().activeSectionId;
+    if (!sourceId || !destSection) return null;
+    await get().flushPendingSave();
+    const created = await copyPageToSection(sourceId, destSection);
+    const pages = await listPages(destSection);
+    set((state) => ({
+      pagesBySection: { ...state.pagesBySection, [destSection]: pages },
+      activeSectionId: destSection,
+      activePageId: created.id,
+      activePage: created,
+    }));
+    return created;
+  },
+
+  movePage: async (pageId, targetSectionId) => {
+    await get().flushPendingSave();
+    const sourceSectionId = get().activeSectionId;
+    const moved = await movePageToSection(pageId, targetSectionId);
+    const nextPagesBySection = { ...get().pagesBySection };
+    if (sourceSectionId && sourceSectionId !== targetSectionId) {
+      nextPagesBySection[sourceSectionId] = await listPages(sourceSectionId);
+    }
+    nextPagesBySection[targetSectionId] = await listPages(targetSectionId);
+    set({
+      pagesBySection: nextPagesBySection,
+      activeSectionId: targetSectionId,
+      activePageId: moved.id,
+      activePage: moved,
+    });
+    return moved;
+  },
+
+  openMoveOrCopyModal: async (pageId, title) => {
+    const notebooks = get().notebooks;
+    const nextSections = { ...get().sectionsByNotebook };
+    for (const nb of notebooks) {
+      if (!nextSections[nb.id]) {
+        nextSections[nb.id] = await listSections(nb.id);
+      }
+    }
+    set({
+      sectionsByNotebook: nextSections,
+      moveOrCopyTarget: { pageId, title },
+    });
+  },
+
+  closeMoveOrCopyModal: () => set({ moveOrCopyTarget: null }),
 
   clearError: () => set({ error: null }),
 }));

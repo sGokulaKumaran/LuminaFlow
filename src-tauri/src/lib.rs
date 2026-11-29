@@ -51,6 +51,8 @@ pub fn run() {
             notes::reorder_notebooks,
             notes::reorder_sections,
             notes::reorder_pages,
+            notes::copy_page_to_section,
+            notes::move_page_to_section,
             notes::export::export_notes,
             todos::list_tasks,
             todos::create_task,

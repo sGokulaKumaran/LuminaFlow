@@ -20,6 +20,8 @@ import {
   fallbackReorderNotebooks,
   fallbackReorderPages,
   fallbackReorderSections,
+  fallbackCopyPageToSection,
+  fallbackMovePageToSection,
   fallbackRestoreNotebook,
   fallbackRestorePage,
   fallbackRestoreSection,
@@ -384,6 +386,32 @@ export async function reorderPages(
     return invoke<void>('reorder_pages', { section_id, updates });
   }
   fallbackReorderPages(section_id, updates);
+}
+
+export async function copyPageToSection(
+  page_id: string,
+  target_section_id: string,
+): Promise<PageDetailDto> {
+  if (isTauriRuntime()) {
+    return invoke<PageDetailDto>('copy_page_to_section', {
+      page_id,
+      target_section_id,
+    });
+  }
+  return fallbackCopyPageToSection(page_id, target_section_id);
+}
+
+export async function movePageToSection(
+  page_id: string,
+  target_section_id: string,
+): Promise<PageDetailDto> {
+  if (isTauriRuntime()) {
+    return invoke<PageDetailDto>('move_page_to_section', {
+      page_id,
+      target_section_id,
+    });
+  }
+  return fallbackMovePageToSection(page_id, target_section_id);
 }
 
 export async function setPageTags(

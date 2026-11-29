@@ -10,18 +10,20 @@ const SHORTCUT_GROUPS = [
   {
     title: 'Pages & Subpages',
     items: [
-      { keys: 'Ctrl + N', label: 'New page in current section' },
-      { keys: 'Ctrl + Shift + Alt + N', label: 'New subpage under active page' },
+      { keys: 'Ctrl + N / Alt + N', label: 'New page in current section' },
+      { keys: 'Ctrl+Shift+Alt+N / Alt+Shift+N', label: 'New subpage under active page' },
       { keys: 'Ctrl + Alt + ]', label: 'Make subpage (demote)' },
       { keys: 'Ctrl + Alt + [', label: 'Promote subpage' },
       { keys: 'Ctrl + Shift + *', label: 'Collapse / expand subpages' },
+      { keys: 'Ctrl + C / Ctrl + V', label: 'Copy / paste sidebar page' },
+      { keys: 'Ctrl + Alt + M', label: 'Move or copy page to section/notebook' },
     ],
   },
   {
     title: 'Sections & Navigation',
     items: [
-      { keys: 'Ctrl + T', label: 'New section in active notebook' },
-      { keys: 'Ctrl + Tab / Ctrl + Shift + Tab', label: 'Next / previous section' },
+      { keys: 'Ctrl + T / Alt + T', label: 'New section in active notebook' },
+      { keys: 'Ctrl + Tab / Alt + ] / [', label: 'Next / previous section' },
       { keys: 'Ctrl + PageDown / PageUp', label: 'Next / previous page' },
     ],
   },
