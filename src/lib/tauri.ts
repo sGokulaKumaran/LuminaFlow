@@ -1,5 +1,11 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
+  AI_MANIFEST,
+  CLOUD_PROVIDER_CATALOG,
+  guardStructuredOutput,
+  stripThinkTags as stripThinkTagsFromManifest,
+} from './aiManifest';
+import {
   fallbackCreateNotebook,
   fallbackCreatePage,
   fallbackCreateSection,
@@ -463,8 +469,29 @@ export async function exportNotes(
   return fallbackExportNotes(input);
 }
 
-function stripThinkTags(text: string): string {
-  return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+const DEV_KEYS_STORAGE = 'luminaflow_dev_api_keys';
+
+function readDevApiKeys(): Record<string, string> {
+  try {
+    const raw = sessionStorage.getItem(DEV_KEYS_STORAGE);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function writeDevApiKeys(keys: Record<string, string>): void {
+  try {
+    sessionStorage.setItem(DEV_KEYS_STORAGE, JSON.stringify(keys));
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+export function getBrowserDevApiKey(provider: string): string | null {
+  const k = readDevApiKeys()[provider]?.trim();
+  return k ? k : null;
 }
 
 function buildBrowserInlinePrompt(action: InlineAiAction, text: string): {
@@ -473,56 +500,105 @@ function buildBrowserInlinePrompt(action: InlineAiAction, text: string): {
 } {
   if (action === 'structure' || action === 'rewrite') {
     return {
-      system: `You are LuminaFlow, an expert note organizer.
-Convert messy, unstructured notes into a clean, readable Markdown document.
-Rules:
-- Group related ideas under clear ## Section Headings.
-- Use bullet points (- **Topic:** detail) for facts and notes.
-- Turn every task, reminder, or follow-up into a checkbox (- [ ] Task).
-- Keep ALL original facts, names, numbers, and dates. Never invent details.
-- Output ONLY the structured Markdown note (no intro or outro text).
-
-Example input:
-call john tmrw about budget 5k need to finish slides by fri also check server logs cpu high
-
-Example output:
-## Key Notes
-- **Budget:** Discuss $5k budget with John
-- **Server Issue:** High CPU usage observed in logs
-
-## Action Items
-- [ ] Call John tomorrow about the $5k budget
-- [ ] Finish slides by Friday
-- [ ] Check server logs for high CPU usage`,
-      user: `Structure these messy notes cleanly:\n\n${text}`,
+      system: `You are LuminaFlow, a strict and faithful note organizer.
+Reorganize ONLY the user's text into clean Markdown.
+Strict rules:
+- Use ## section headings (e.g. ## Key Notes, ## Reminders & Checks, ## Quick Fragments).
+- Use - bullets for notes and - [ ] checkboxes for questions, reminders, or tasks.
+- Keep EVERY original word, number, time, and fragment from the user's note.
+- NEVER invent, guess, or add any person, number, task, or topic that is not in the user's text.
+- If a fragment is short or unclear, keep it verbatim under ## Quick Fragments.
+- Output ONLY the structured Markdown (no intro, no commentary).`,
+      user: `Reorganize ONLY the following note without adding any new facts:\n\n${text}`,
     };
   }
   if (action === 'structure_meeting') {
     return {
       system:
-        'You are LuminaFlow, an expert meeting note organizer. Convert raw meeting notes into clean Markdown with ## Summary, ## Key Decisions & Discussion (- **Topic:** detail), and ## Action Items (- [ ] Task). Preserve all facts and output ONLY the structured Markdown.',
-      user: `Organize these meeting notes:\n\n${text}`,
+        'You are LuminaFlow, a strict meeting note organizer. Reorganize ONLY the user text into clean Markdown with ## Summary, ## Key Decisions & Discussion, and ## Action Items (- [ ] Task). Omit empty sections. NEVER invent facts not present in the user text. Output ONLY the structured Markdown.',
+      user: `Organize ONLY these meeting notes without adding any new facts:\n\n${text}`,
     };
   }
   if (action === 'structure_study') {
     return {
       system:
-        'You are LuminaFlow, an expert study note organizer. Convert raw study notes into clean Markdown with ## Core Concepts (- **Term:** explanation), ## Key Takeaways (bullets), and ## Review Checklist (- [ ] topic). Preserve all facts and output ONLY the structured Markdown.',
-      user: `Organize these study notes:\n\n${text}`,
+        'You are LuminaFlow, a strict study note organizer. Reorganize ONLY the user text into clean Markdown with ## Core Concepts, ## Key Takeaways, and ## Review Checklist (- [ ] topic). Omit empty sections. NEVER invent facts not present in the user text. Output ONLY the structured Markdown.',
+      user: `Organize ONLY these study notes without adding any new facts:\n\n${text}`,
     };
   }
   if (action === 'structure_checklist' || action === 'extract_todos') {
     return {
       system:
-        'You are LuminaFlow, an expert task extractor. Convert messy notes into a clean, prioritized Markdown checklist grouped under ## High Priority and ## Tasks using `- [ ] Actionable task` items. Output ONLY the Markdown checklist.',
-      user: `Turn these notes into an actionable checklist:\n\n${text}`,
+        'You are LuminaFlow, a strict task extractor. Turn ONLY the items in the user text into a clean Markdown checklist under ## High Priority and ## Tasks using `- [ ] ` items. NEVER invent tasks not mentioned in the user text. Output ONLY the Markdown checklist.',
+      user: `Turn ONLY these notes into a checklist without adding new items:\n\n${text}`,
     };
   }
   return {
     system:
-      'You are LuminaFlow, a concise private assistant. Summarize the text into clear, short bullet points with **bold** lead-ins.',
-    user: `Summarize this cleanly:\n\n${text}`,
+      'You are LuminaFlow, a concise private assistant. Summarize ONLY the text below into clear, short bullet points without inventing new facts.',
+    user: `Summarize ONLY this cleanly:\n\n${text}`,
   };
+}
+
+async function callBrowserCloudOnce(
+  provider: string,
+  modelId: string | undefined,
+  system: string,
+  user: string,
+  temperature: number,
+): Promise<{ text: string; label: string }> {
+  const meta = CLOUD_PROVIDER_CATALOG.find((p) => p.id === provider);
+  if (!meta) throw new Error(`Unknown provider: ${provider}`);
+  const apiKey = getBrowserDevApiKey(provider);
+  if (!apiKey) {
+    throw new Error(`No API key configured for ${meta.label}. Add it in Settings.`);
+  }
+  const chosenModel = modelId?.trim() || meta.defaultModel;
+
+  if (provider === 'gemini') {
+    const url = `${meta.endpoint}/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { temperature },
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(`${meta.label} HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const out = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    return { text: out, label: meta.label };
+  }
+
+  const resp = await fetch(meta.endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: chosenModel,
+      temperature,
+      stream: false,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }),
+  });
+  if (!resp.ok) {
+    throw new Error(`${meta.label} HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return { text: data.choices?.[0]?.message?.content ?? '', label: meta.label };
 }
 
 export async function runInlineAiAction(params: {
@@ -532,8 +608,20 @@ export async function runInlineAiAction(params: {
   enableLocal?: boolean;
   enableOnlyLocal?: boolean;
   localPort?: number;
+  selectedProvider?: string;
+  selectedModel?: string;
   onEvent?: (event: AiStreamEvent) => void;
 }): Promise<InlineAiResponse> {
+  const isStructureAction =
+    params.action === 'structure' ||
+    params.action === 'rewrite' ||
+    params.action === 'structure_meeting' ||
+    params.action === 'structure_study' ||
+    params.action === 'structure_checklist';
+  const temp = isStructureAction
+    ? AI_MANIFEST.runtime.structureTemperature
+    : AI_MANIFEST.runtime.chatTemperature;
+
   if (!isTauriRuntime()) {
     if (import.meta.env.MODE === 'test') {
       return {
@@ -541,14 +629,39 @@ export async function runInlineAiAction(params: {
         message: 'AI Auto-Router wires in M6',
       };
     }
+    const prompt = buildBrowserInlinePrompt(params.action, params.text);
+    const provider = params.selectedProvider || 'luminaflow';
+
+    // Cloud provider selected in browser dev mode
+    if (CLOUD_PROVIDER_CATALOG.some((p) => p.id === provider)) {
+      const res = await callBrowserCloudOnce(
+        provider,
+        params.selectedModel,
+        prompt.system,
+        prompt.user,
+        temp,
+      );
+      const finalText = isStructureAction
+        ? guardStructuredOutput(params.text, res.text)
+        : stripThinkTagsFromManifest(res.text);
+      return {
+        status: 'completed',
+        result: {
+          action: params.action,
+          text: finalText,
+          provider: res.label,
+          is_local: false,
+        },
+      };
+    }
+
     try {
-      const prompt = buildBrowserInlinePrompt(params.action, params.text);
       const resp = await fetch('/llama-api/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'Qwen3.5-0.8B-LuminaFlow-FT.gguf',
-          temperature: 0.3,
+          model: params.selectedModel || AI_MANIFEST.modelFilename,
+          temperature: temp,
           stream: false,
           chat_template_kwargs: { enable_thinking: false },
           messages: [
@@ -558,26 +671,28 @@ export async function runInlineAiAction(params: {
         }),
       });
       if (!resp.ok) {
-        throw new Error(`Local Qwen server HTTP ${resp.status}`);
+        throw new Error(`${AI_MANIFEST.brandName} HTTP ${resp.status}`);
       }
       const data = (await resp.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
       const raw = data.choices?.[0]?.message?.content ?? '';
+      const finalText = isStructureAction
+        ? guardStructuredOutput(params.text, raw)
+        : stripThinkTagsFromManifest(raw);
       return {
         status: 'completed',
         result: {
           action: params.action,
-          text: stripThinkTags(raw),
-          provider: 'local-qwen-3.5-0.8b',
+          text: finalText,
+          provider: AI_MANIFEST.brandName,
           is_local: true,
         },
       };
     } catch {
       return {
         status: 'deferred_m6',
-        message:
-          'Local Qwen 3.5 0.8B server is not reachable on port 11435. Start it in Settings.',
+        message: `${AI_MANIFEST.brandName} is not running yet. Download or start it in Settings.`,
       };
     }
   }
@@ -589,8 +704,10 @@ export async function runInlineAiAction(params: {
         action: params.action,
         text: params.text,
         enableLocal: params.enableLocal ?? true,
-        enableOnlyLocal: params.enableOnlyLocal ?? true,
-        localPort: params.localPort ?? 11435,
+        enableOnlyLocal: params.enableOnlyLocal ?? false,
+        localPort: params.localPort ?? AI_MANIFEST.runtime.port,
+        selectedProvider: params.selectedProvider ?? 'luminaflow',
+        selectedModel: params.selectedModel ?? null,
       },
     );
     return {
@@ -599,7 +716,9 @@ export async function runInlineAiAction(params: {
         action: params.action,
         text: result.text,
         provider: result.provider,
-        is_local: result.provider.startsWith('local'),
+        is_local:
+          result.provider === AI_MANIFEST.brandName ||
+          result.provider.startsWith('local'),
       },
     };
   } catch (err) {
@@ -612,7 +731,7 @@ export async function runInlineAiAction(params: {
     if (/not found|unknown command|Command .* not found/i.test(msg)) {
       return {
         status: 'deferred_m6',
-        message: 'Install LuminaFlow (Qwen 3.5 0.8B) in Settings to use Inline AI.',
+        message: `Download ${AI_MANIFEST.brandName} in Settings to use Inline AI.`,
       };
     }
     throw err;
@@ -620,12 +739,12 @@ export async function runInlineAiAction(params: {
 }
 
 export const DEFAULT_LOCAL_AI_CONFIG: LocalAiConfigDto = {
-  active_model: 'Qwen3.5-0.8B-LuminaFlow-FT.gguf',
+  active_model: AI_MANIFEST.modelFilename,
   system_prompt:
-    'You are LuminaFlow, the friendly built-in private AI assistant inside the LuminaFlow desktop workspace (Notes, To-Dos, and Planning). Your name is LuminaFlow. Be natural, warm, and concise in casual chat. When asked to structure messy notes or make a plan, use clean Markdown (## Headings, bullet points, and - [ ] checklists). Only emit [[ACTION:CREATE_TODO|title=...|priority=p2|notes=...]] or [[ACTION:CREATE_NOTE|title=...|content=...]] when the user explicitly asks to create or save a To-Do or Note.',
-  temperature: 0.4,
-  context_size: 4096,
-  auto_start: true,
+    'You are LuminaFlow, the friendly built-in private AI assistant inside the LuminaFlow desktop workspace (Notes, To-Dos, and Planning). Your name is LuminaFlow. Be natural, warm, and concise in casual chat. When asked to structure messy notes or make a plan, use clean Markdown (## Headings, bullet points, and - [ ] checklists). Never invent facts or tasks the user did not mention. Only emit [[ACTION:CREATE_TODO|title=...|priority=p2|notes=...]] or [[ACTION:CREATE_NOTE|title=...|content=...]] when the user explicitly asks to create or save a To-Do or Note.',
+  temperature: AI_MANIFEST.runtime.chatTemperature,
+  context_size: AI_MANIFEST.runtime.contextSize,
+  auto_start: AI_MANIFEST.runtime.autoStart,
 };
 
 let fallbackLocalConfig: LocalAiConfigDto = { ...DEFAULT_LOCAL_AI_CONFIG };
@@ -666,7 +785,7 @@ export async function aiTestLocalConnection(
         return {
           healthy: true,
           latency_ms: latency,
-          message: `Connected to Qwen 3.5 0.8B on 127.0.0.1:${localPort}`,
+          message: `Connected to ${AI_MANIFEST.brandName} (Offline)`,
         };
       }
       return {
@@ -703,7 +822,9 @@ export async function aiOpenModelsFolder(): Promise<void> {
   await invoke('ai_open_models_folder');
 }
 
-export async function aiGetStatus(localPort = 11435): Promise<AiSystemStatusDto> {
+export async function aiGetStatus(
+  localPort = AI_MANIFEST.runtime.port,
+): Promise<AiSystemStatusDto> {
   if (!isTauriRuntime()) {
     let running = false;
     if (import.meta.env.MODE !== 'test') {
@@ -714,42 +835,43 @@ export async function aiGetStatus(localPort = 11435): Promise<AiSystemStatusDto>
         running = false;
       }
     }
+    const devKeys = readDevApiKeys();
     return {
       local: {
         binary_installed: running,
         model_installed: running,
+        builtin_installed: running,
         server_running: running,
         port: localPort,
-        active_model: running ? 'Qwen3.5-0.8B-LuminaFlow-FT.gguf' : null,
+        active_model: running ? AI_MANIFEST.modelFilename : null,
         models_dir: '%APPDATA%\\LuminaFlow\\models',
-        available_models: running ? ['Qwen3.5-0.8B-LuminaFlow-FT.gguf'] : [],
+        available_models: running ? [AI_MANIFEST.modelFilename] : [],
+        custom_models: [],
       },
-      cloud_providers: [
-        { provider: 'gemini', configured: false },
-        { provider: 'openrouter', configured: false },
-        { provider: 'nvidia_nim', configured: false },
-        { provider: 'grok', configured: false },
-      ],
+      cloud_providers: CLOUD_PROVIDER_CATALOG.map((p) => ({
+        provider: p.id,
+        configured: Boolean(devKeys[p.id]?.trim()),
+      })),
     };
   }
   return invoke<AiSystemStatusDto>('ai_get_status', { localPort });
 }
 
 export async function aiInstallLocalModel(
-  localPort = 11435,
+  localPort = AI_MANIFEST.runtime.port,
 ): Promise<LocalAiStatusDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Local model installation requires the desktop Tauri app.');
+    throw new Error('Downloading LuminaFlow AI requires the desktop app.');
   }
   return invoke<LocalAiStatusDto>('ai_install_local_model', { localPort });
 }
 
 export async function aiStartLocalServer(
-  localPort = 11435,
+  localPort = AI_MANIFEST.runtime.port,
   modelName?: string,
 ): Promise<LocalAiStatusDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Local server requires the desktop Tauri app.');
+    throw new Error('Local server requires the desktop app.');
   }
   return invoke<LocalAiStatusDto>('ai_start_local_server', {
     localPort,
@@ -758,10 +880,10 @@ export async function aiStartLocalServer(
 }
 
 export async function aiStopLocalServer(
-  localPort = 11435,
+  localPort = AI_MANIFEST.runtime.port,
 ): Promise<LocalAiStatusDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Local server requires the desktop Tauri app.');
+    throw new Error('Local server requires the desktop app.');
   }
   return invoke<LocalAiStatusDto>('ai_stop_local_server', { localPort });
 }
@@ -771,12 +893,13 @@ export async function aiSetApiKey(
   apiKey: string,
 ): Promise<ProviderKeyStatusDto[]> {
   if (!isTauriRuntime()) {
-    return [
-      { provider: 'gemini', configured: provider === 'gemini' && !!apiKey },
-      { provider: 'openrouter', configured: provider === 'openrouter' && !!apiKey },
-      { provider: 'nvidia_nim', configured: provider === 'nvidia_nim' && !!apiKey },
-      { provider: 'grok', configured: provider === 'grok' && !!apiKey },
-    ];
+    const keys = readDevApiKeys();
+    keys[provider] = apiKey.trim();
+    writeDevApiKeys(keys);
+    return CLOUD_PROVIDER_CATALOG.map((p) => ({
+      provider: p.id,
+      configured: Boolean(keys[p.id]?.trim()),
+    }));
   }
   return invoke<ProviderKeyStatusDto[]>('ai_set_api_key', {
     provider,
@@ -788,14 +911,48 @@ export async function aiDeleteApiKey(
   provider: string,
 ): Promise<ProviderKeyStatusDto[]> {
   if (!isTauriRuntime()) {
-    return [
-      { provider: 'gemini', configured: false },
-      { provider: 'openrouter', configured: false },
-      { provider: 'nvidia_nim', configured: false },
-      { provider: 'grok', configured: false },
-    ];
+    const keys = readDevApiKeys();
+    delete keys[provider];
+    writeDevApiKeys(keys);
+    return CLOUD_PROVIDER_CATALOG.map((p) => ({
+      provider: p.id,
+      configured: Boolean(keys[p.id]?.trim()),
+    }));
   }
   return invoke<ProviderKeyStatusDto[]>('ai_delete_api_key', { provider });
+}
+
+export async function aiTestCloudProvider(
+  provider: string,
+  model?: string,
+): Promise<LocalHealthResultDto> {
+  if (!isTauriRuntime()) {
+    const started = performance.now();
+    try {
+      const res = await callBrowserCloudOnce(
+        provider,
+        model,
+        'Reply with OK.',
+        'Ping',
+        0,
+      );
+      return {
+        healthy: true,
+        latency_ms: Math.round(performance.now() - started),
+        message: `Connected to ${res.label}`,
+      };
+    } catch (err) {
+      return {
+        healthy: false,
+        latency_ms: Math.round(performance.now() - started),
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return invoke<LocalHealthResultDto>('ai_test_cloud_provider', {
+    provider,
+    model: model ?? null,
+  });
 }
 
 export async function aiChatStream(
@@ -804,6 +961,8 @@ export async function aiChatStream(
   enableOnlyLocal: boolean,
   localPort: number,
   onEvent: (event: AiStreamEvent) => void,
+  selectedProvider?: string,
+  selectedModel?: string,
 ): Promise<string> {
   const channel = new Channel<AiStreamEvent>();
   channel.onmessage = onEvent;
@@ -812,6 +971,8 @@ export async function aiChatStream(
     enableLocal,
     enableOnlyLocal,
     localPort,
+    selectedProvider: selectedProvider ?? 'luminaflow',
+    selectedModel: selectedModel ?? null,
     onEvent: channel,
   });
 }

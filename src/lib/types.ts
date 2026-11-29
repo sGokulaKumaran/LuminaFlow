@@ -276,14 +276,30 @@ export interface LocalHealthResultDto {
   message: string;
 }
 
+export type AiProviderId =
+  | 'luminaflow'
+  | 'local_custom'
+  | 'gemini'
+  | 'openrouter'
+  | 'nvidia_nim'
+  | 'grok';
+
+export interface AiTargetSelection {
+  provider: AiProviderId;
+  modelId?: string;
+  label: string;
+}
+
 export interface LocalAiStatusDto {
   binary_installed: boolean;
   model_installed: boolean;
+  builtin_installed?: boolean;
   server_running: boolean;
   port: number;
   active_model: string | null;
   models_dir: string;
   available_models: string[];
+  custom_models?: string[];
 }
 
 export interface ProviderKeyStatusDto {

@@ -12,8 +12,8 @@ use local_sidecar::{
     wait_for_server_ready, LocalAiConfig, LocalAiStatus, LocalHealthResult,
 };
 use router::{
-    default_system_prompt, route_and_stream, run_inline_once, AiRouterState, AiStreamEvent,
-    ChatMessageInput,
+    default_system_prompt, route_and_stream, run_inline_once, test_cloud_provider, AiRouterState,
+    AiStreamEvent, ChatMessageInput,
 };
 use vault::{delete_api_key, list_provider_statuses, set_api_key, ProviderKeyStatus};
 
@@ -122,12 +122,22 @@ pub fn ai_delete_api_key(provider: String) -> Result<Vec<ProviderKeyStatus>, Str
 }
 
 #[tauri::command]
+pub async fn ai_test_cloud_provider(
+    provider: String,
+    model: Option<String>,
+) -> LocalHealthResult {
+    test_cloud_provider(&provider, model.as_deref()).await
+}
+
+#[tauri::command]
 pub async fn ai_chat_stream(
     state: State<'_, AiRouterState>,
     messages: Vec<ChatMessageInput>,
     enable_local: bool,
     enable_only_local: bool,
     local_port: Option<u16>,
+    selected_provider: Option<String>,
+    selected_model: Option<String>,
     on_event: Channel<AiStreamEvent>,
 ) -> Result<String, String> {
     route_and_stream(
@@ -137,6 +147,8 @@ pub async fn ai_chat_stream(
         enable_local,
         enable_only_local,
         local_port.unwrap_or(11435),
+        selected_provider.as_deref(),
+        selected_model.as_deref(),
         &on_event,
     )
     .await
@@ -150,6 +162,8 @@ pub async fn ai_inline_action(
     enable_local: bool,
     enable_only_local: bool,
     local_port: Option<u16>,
+    selected_provider: Option<String>,
+    selected_model: Option<String>,
 ) -> Result<InlineAiResponse, String> {
     let (result_text, provider) = run_inline_once(
         &state,
@@ -158,6 +172,8 @@ pub async fn ai_inline_action(
         enable_local,
         enable_only_local,
         local_port.unwrap_or(11435),
+        selected_provider.as_deref(),
+        selected_model.as_deref(),
     )
     .await?;
     Ok(InlineAiResponse {

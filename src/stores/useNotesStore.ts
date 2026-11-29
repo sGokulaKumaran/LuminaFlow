@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import {
+  readCloudModelsMap,
+  readSelectedAiTarget,
+} from '../lib/aiManifest';
+import {
   copyPageToSection,
   createNotebook,
   createPage,
@@ -1000,13 +1004,24 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     useAppStore.getState().setAiStatus('thinking');
     try {
       const { settings } = useAppStore.getState();
+      const target = readSelectedAiTarget();
+      const cloudModels = readCloudModelsMap();
+      const modelId =
+        target.modelId ||
+        (target.provider === 'luminaflow'
+          ? undefined
+          : cloudModels[target.provider]);
+      const isLocal =
+        target.provider === 'luminaflow' || target.provider === 'local_custom';
       const response = await runInlineAiAction({
         action,
         text,
         page_id: pageId,
         enableLocal: true,
-        enableOnlyLocal: true,
+        enableOnlyLocal: isLocal,
         localPort: settings.llama_server_port || 11435,
+        selectedProvider: target.provider,
+        selectedModel: modelId,
       });
       if (response.status === 'deferred_m6') {
         set({

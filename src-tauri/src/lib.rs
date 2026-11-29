@@ -47,6 +47,7 @@ pub fn run() {
             ai::ai_stop_local_server,
             ai::ai_set_api_key,
             ai::ai_delete_api_key,
+            ai::ai_test_cloud_provider,
             ai::ai_chat_stream,
             ai::ai_inline_action,
             db::get_settings,

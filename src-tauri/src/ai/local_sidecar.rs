@@ -16,11 +16,33 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const DEFAULT_MODEL_FILENAME: &str = "Qwen3.5-0.8B-LuminaFlow-FT.gguf";
-pub const DEFAULT_MODEL_URL: &str =
-    "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf";
+const RAW_MANIFEST: &str = include_str!("../../../ai-manifest.json");
 const LLAMA_RELEASES_API: &str =
     "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRuntimeManifest {
+    pub port: u16,
+    pub auto_start: bool,
+    pub context_size: u32,
+    pub chat_temperature: f32,
+    pub structure_temperature: f32,
+    pub gpu_layers: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiManifest {
+    pub brand_name: String,
+    pub model_filename: String,
+    pub download_url: String,
+    pub runtime: AiRuntimeManifest,
+}
+
+pub fn load_manifest() -> AiManifest {
+    serde_json::from_str::<AiManifest>(RAW_MANIFEST).expect("valid ai-manifest.json")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalAiConfig {
@@ -33,12 +55,13 @@ pub struct LocalAiConfig {
 
 impl Default for LocalAiConfig {
     fn default() -> Self {
+        let m = load_manifest();
         Self {
-            active_model: DEFAULT_MODEL_FILENAME.to_string(),
+            active_model: m.model_filename,
             system_prompt: LUMINAFLOW_CORE_PROMPT.to_string(),
-            temperature: 0.4,
-            context_size: 4096,
-            auto_start: true,
+            temperature: m.runtime.chat_temperature,
+            context_size: m.runtime.context_size,
+            auto_start: m.runtime.auto_start,
         }
     }
 }
@@ -47,11 +70,13 @@ impl Default for LocalAiConfig {
 pub struct LocalAiStatus {
     pub binary_installed: bool,
     pub model_installed: bool,
+    pub builtin_installed: bool,
     pub server_running: bool,
     pub port: u16,
     pub active_model: Option<String>,
     pub models_dir: String,
     pub available_models: Vec<String>,
+    pub custom_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,7 +135,37 @@ pub fn llama_server_path() -> PathBuf {
 }
 
 pub fn default_model_path() -> PathBuf {
-    models_dir().join(DEFAULT_MODEL_FILENAME)
+    models_dir().join(load_manifest().model_filename)
+}
+
+/// Checks for the bundled repo/app `models/<modelFilename>` file so forks and local dev
+/// work immediately without an extra download.
+pub fn bundled_model_path() -> Option<PathBuf> {
+    let fname = load_manifest().model_filename;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("models").join(&fname));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("models").join(&fname));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("models").join(&fname));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+pub fn resolve_builtin_model_path() -> Option<PathBuf> {
+    if let Some(bundled) = bundled_model_path() {
+        return Some(bundled);
+    }
+    let appdata = default_model_path();
+    if appdata.exists() {
+        return Some(appdata);
+    }
+    None
 }
 
 pub fn load_local_config() -> LocalAiConfig {
@@ -126,7 +181,7 @@ pub fn save_local_config(cfg: &LocalAiConfig) -> Result<LocalAiConfig, String> {
         .map_err(|e| format!("Failed to create LuminaFlow data dir: {e}"))?;
     let sanitized = LocalAiConfig {
         active_model: if cfg.active_model.trim().is_empty() {
-            DEFAULT_MODEL_FILENAME.to_string()
+            load_manifest().model_filename
         } else {
             cfg.active_model.trim().to_string()
         },
@@ -190,16 +245,28 @@ pub fn get_local_status(state: &SidecarState, default_port: u16) -> LocalAiStatu
         .ok()
         .and_then(|m| m.clone())
         .or_else(|| Some(cfg.active_model));
-    let models = list_gguf_models();
+    let manifest = load_manifest();
+    let builtin_installed = resolve_builtin_model_path().is_some();
+    let mut models = list_gguf_models();
+    if builtin_installed && !models.iter().any(|m| m == &manifest.model_filename) {
+        models.insert(0, manifest.model_filename.clone());
+    }
+    let custom_models: Vec<String> = models
+        .iter()
+        .filter(|m| *m != &manifest.model_filename)
+        .cloned()
+        .collect();
 
     LocalAiStatus {
         binary_installed: llama_server_path().exists(),
-        model_installed: default_model_path().exists() || !models.is_empty(),
+        model_installed: builtin_installed || !models.is_empty(),
+        builtin_installed,
         server_running: running,
         port,
         active_model,
         models_dir: models_dir().to_string_lossy().to_string(),
         available_models: models,
+        custom_models,
     }
 }
 
@@ -219,12 +286,15 @@ pub fn start_server(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| cfg.active_model.clone());
 
+    let manifest = load_manifest();
     let model_file = {
         let candidate = models_dir().join(&desired);
-        if candidate.exists() {
+        if desired == manifest.model_filename {
+            resolve_builtin_model_path().unwrap_or(candidate)
+        } else if candidate.exists() {
             candidate
-        } else if default_model_path().exists() {
-            default_model_path()
+        } else if let Some(builtin) = resolve_builtin_model_path() {
+            builtin
         } else if let Some(first) = list_gguf_models().into_iter().next() {
             models_dir().join(first)
         } else {
@@ -517,18 +587,19 @@ pub async fn install_default_local_ai(app: &AppHandle) -> Result<(), String> {
         emit_progress(app, "binary", 100, "llama-server.exe installed.");
     }
 
-    if !default_model_path().exists() {
-        emit_progress(app, "model", 0, "Downloading Qwen 3.5 0.8B (Q4_K_M)...");
+    let manifest = load_manifest();
+    if resolve_builtin_model_path().is_none() {
+        emit_progress(app, "model", 0, "Downloading LuminaFlow AI...");
         download_file_with_progress(
             &client,
-            DEFAULT_MODEL_URL,
+            &manifest.download_url,
             &default_model_path(),
             app,
             "model",
-            "Qwen3.5-0.8B GGUF",
+            &manifest.brand_name,
         )
         .await?;
-        emit_progress(app, "model", 100, "Qwen 3.5 0.8B model ready.");
+        emit_progress(app, "model", 100, "LuminaFlow AI ready.");
     }
 
     Ok(())

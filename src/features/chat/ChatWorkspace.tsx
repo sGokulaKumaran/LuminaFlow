@@ -2,17 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
+  ChevronDown,
+  Cloud,
   Copy,
   Cpu,
   FileText,
   ListTodo,
-  Lock,
   Paperclip,
+  Settings,
   Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
 import { LuminaLogo } from '../../components/LuminaLogo';
+import { AI_MANIFEST, CLOUD_PROVIDER_CATALOG } from '../../lib/aiManifest';
 import { useAiStore } from '../../stores/useAiStore';
 import { useAppStore } from '../../stores/useAppStore';
 import { useNotesStore } from '../../stores/useNotesStore';
@@ -25,6 +28,7 @@ export interface ChatWorkspaceProps {
 export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
   const [attachNote, setAttachNote] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [insertedMsgIds, setInsertedMsgIds] = useState<Record<string, boolean>>(
     {},
@@ -33,6 +37,11 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
 
   const messages = useAiStore((s) => s.messages);
   const isStreaming = useAiStore((s) => s.isStreaming);
+  const status = useAiStore((s) => s.status);
+  const selectedTarget = useAiStore((s) => s.selectedTarget);
+  const cloudModels = useAiStore((s) => s.cloudModels);
+  const setSelectedTarget = useAiStore((s) => s.setSelectedTarget);
+  const refreshStatus = useAiStore((s) => s.refreshStatus);
   const error = useAiStore((s) => s.error);
   const sendMessage = useAiStore((s) => s.sendMessage);
   const stopStreaming = useAiStore((s) => s.stopStreaming);
@@ -42,10 +51,15 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
     (s) => s.insertTextIntoActiveNote,
   );
 
-  const settings = useAppStore((s) => s.settings);
   const aiStatus = useAppStore((s) => s.aiStatus);
-  const patchSettings = useAppStore((s) => s.patchSettings);
+  const setActiveMode = useAppStore((s) => s.setActiveMode);
   const activePage = useNotesStore((s) => s.activePage);
+
+  useEffect(() => {
+    if (!status) {
+      void refreshStatus();
+    }
+  }, [status, refreshStatus]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -85,7 +99,11 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
             <div>
               <h1 className="text-sm font-semibold text-ink">LuminaFlow</h1>
               <p className="text-[11px] text-ink-muted">
-                Qwen 3.5 0.8B · Offline Private Assistant
+                {selectedTarget.provider === 'luminaflow'
+                  ? `${AI_MANIFEST.brandName} · Offline & Private`
+                  : selectedTarget.provider === 'local_custom'
+                    ? `${selectedTarget.label} · Custom Local`
+                    : `${selectedTarget.label} · Cloud API`}
               </p>
             </div>
           </div>
@@ -349,41 +367,162 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                 <span>{attachNote ? 'Note Attached' : 'Attach Note'}</span>
               </button>
 
-              <button
-                type="button"
-                title="Local Qwen 3.5 0.8B Enabled"
-                onClick={() =>
-                  void patchSettings({
-                    enable_local_models: !settings.enable_local_models,
-                  })
-                }
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] transition-colors ${
-                  settings.enable_local_models
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Cpu size={12} />
-                <span>Qwen 3.5</span>
-              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="chat-model-switcher-btn"
+                  onClick={() => setModelMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink hover:border-prism-cyan/60 transition-colors"
+                >
+                  {selectedTarget.provider === 'luminaflow' ? (
+                    <Sparkles size={12} className="text-prism-cyan" />
+                  ) : selectedTarget.provider === 'local_custom' ? (
+                    <Cpu size={12} className="text-prism-cyan" />
+                  ) : (
+                    <Cloud size={12} className="text-prism-cyan" />
+                  )}
+                  <span className="max-w-[140px] truncate">
+                    {selectedTarget.label}
+                  </span>
+                  <ChevronDown size={11} className="text-ink-muted" />
+                </button>
 
-              <button
-                type="button"
-                title="Local-Only Mode (100% Offline)"
-                onClick={() =>
-                  void patchSettings({
-                    enable_only_local_models: !settings.enable_only_local_models,
-                  })
-                }
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] transition-colors ${
-                  settings.enable_only_local_models
-                    ? 'bg-emerald-500/20 text-emerald-400'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Lock size={12} />
-                <span>Offline</span>
-              </button>
+                {modelMenuOpen && (
+                  <div
+                    data-testid="chat-model-switcher-menu"
+                    className="absolute bottom-full left-0 z-50 mb-2 w-64 rounded-xl border border-strong bg-surface p-1.5 shadow-2xl"
+                  >
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Built-in · Offline
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="select-model-luminaflow"
+                      onClick={() => {
+                        setSelectedTarget({
+                          provider: 'luminaflow',
+                          label: AI_MANIFEST.brandName,
+                        });
+                        setModelMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        selectedTarget.provider === 'luminaflow'
+                          ? 'bg-prism-indigo/15 text-prism-cyan font-medium'
+                          : 'text-ink hover:bg-elevated'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Sparkles size={12} />
+                        <span>{AI_MANIFEST.brandName}</span>
+                      </span>
+                      <span className="text-[10px] text-emerald-400">
+                        Offline
+                      </span>
+                    </button>
+
+                    <div className="mt-1.5 border-t border-subtle px-2 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Cloud APIs
+                    </div>
+                    {CLOUD_PROVIDER_CATALOG.map((p) => {
+                      const configured =
+                        status?.cloud_providers.find((c) => c.provider === p.id)
+                          ?.configured ?? false;
+                      const isActive = selectedTarget.provider === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-testid={`select-model-${p.id}`}
+                          onClick={() => {
+                            if (!configured) {
+                              setModelMenuOpen(false);
+                              setActiveMode('settings');
+                              return;
+                            }
+                            setSelectedTarget({
+                              provider: p.id,
+                              modelId: cloudModels[p.id] || p.defaultModel,
+                              label: p.label,
+                            });
+                            setModelMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                            isActive
+                              ? 'bg-prism-indigo/15 text-prism-cyan font-medium'
+                              : configured
+                                ? 'text-ink hover:bg-elevated'
+                                : 'text-ink-muted hover:bg-elevated/60'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Cloud size={12} />
+                            <span>{p.label}</span>
+                          </span>
+                          <span className="text-[10px]">
+                            {configured ? (
+                              <span className="text-emerald-400">Ready</span>
+                            ) : (
+                              'Add key'
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {(status?.local.custom_models?.length ?? 0) > 0 && (
+                      <>
+                        <div className="mt-1.5 border-t border-subtle px-2 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                          Custom Local Models
+                        </div>
+                        {status!.local.custom_models!.map((fname) => {
+                          const label = fname.replace(/\.gguf$/i, '');
+                          const isActive =
+                            selectedTarget.provider === 'local_custom' &&
+                            selectedTarget.modelId === fname;
+                          return (
+                            <button
+                              key={fname}
+                              type="button"
+                              onClick={() => {
+                                setSelectedTarget({
+                                  provider: 'local_custom',
+                                  modelId: fname,
+                                  label,
+                                });
+                                setModelMenuOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                isActive
+                                  ? 'bg-prism-indigo/15 text-prism-cyan font-medium'
+                                  : 'text-ink hover:bg-elevated'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5 truncate">
+                                <Cpu size={12} />
+                                <span className="truncate">{label}</span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+
+                    <div className="mt-1.5 border-t border-subtle pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModelMenuOpen(false);
+                          setActiveMode('settings');
+                        }}
+                        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] text-ink-muted hover:bg-elevated hover:text-ink"
+                      >
+                        <Settings size={11} />
+                        <span>Manage models &amp; API keys...</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {isStreaming ? (

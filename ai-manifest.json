@@ -1,0 +1,21 @@
+{
+  "brandName": "LuminaFlow AI",
+  "tagline": "Fast, private, built-in offline assistant",
+  "modelFilename": "Qwen3.5-0.8B-LuminaFlow-FT.gguf",
+  "downloadUrl": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
+  "sizeLabel": "~520 MB",
+  "requirements": "4 GB+ RAM · Runs on CPU or auto-accelerates on GPU (Vulkan)",
+  "strengths": [
+    "Instant messy-note structuring, outlines, and checklists",
+    "Private everyday chat, planning, and To-Do creation",
+    "Works 100% offline with zero internet, zero tracking, and zero API fees"
+  ],
+  "runtime": {
+    "port": 11435,
+    "autoStart": true,
+    "contextSize": 4096,
+    "chatTemperature": 0.35,
+    "structureTemperature": 0.15,
+    "gpuLayers": 99
+  }
+}

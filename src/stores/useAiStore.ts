@@ -1,6 +1,10 @@
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import {
+  AI_MANIFEST,
+  CLOUD_PROVIDER_CATALOG,
+} from '../lib/aiManifest';
+import {
   aiChatStream,
   aiDeleteApiKey,
   aiGetLocalConfig,
@@ -11,14 +15,17 @@ import {
   aiSetApiKey,
   aiStartLocalServer,
   aiStopLocalServer,
+  aiTestCloudProvider,
   aiTestLocalConnection,
   aiUpdateLocalConfig,
   DEFAULT_LOCAL_AI_CONFIG,
+  getBrowserDevApiKey,
   isTauriRuntime,
 } from '../lib/tauri';
 import type {
   AiActionProposal,
   AiSystemStatusDto,
+  AiTargetSelection,
   LocalAiConfigDto,
   LocalHealthResultDto,
   TaskPriority,
@@ -98,15 +105,55 @@ export function parseAiActionProposals(text: string): {
   return { cleanText, actions };
 }
 
+const TARGET_STORAGE_KEY = 'luminaflow_ai_target';
+const CLOUD_MODELS_STORAGE_KEY = 'luminaflow_cloud_models';
+
+const DEFAULT_TARGET: AiTargetSelection = {
+  provider: 'luminaflow',
+  label: AI_MANIFEST.brandName,
+};
+
+function loadInitialTarget(): AiTargetSelection {
+  try {
+    const raw = localStorage.getItem(TARGET_STORAGE_KEY);
+    if (!raw) return DEFAULT_TARGET;
+    const parsed = JSON.parse(raw) as AiTargetSelection;
+    if (parsed && parsed.provider && parsed.label) return parsed;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_TARGET;
+}
+
+function loadInitialCloudModels(): Record<string, string> {
+  const defaults: Record<string, string> = {};
+  for (const p of CLOUD_PROVIDER_CATALOG) {
+    defaults[p.id] = p.defaultModel;
+  }
+  try {
+    const raw = localStorage.getItem(CLOUD_MODELS_STORAGE_KEY);
+    if (!raw) return defaults;
+    return { ...defaults, ...(JSON.parse(raw) as Record<string, string>) };
+  } catch {
+    return defaults;
+  }
+}
+
 interface AiStoreState {
   messages: ChatMessage[];
   isStreaming: boolean;
   status: AiSystemStatusDto | null;
   localConfig: LocalAiConfigDto;
+  selectedTarget: AiTargetSelection;
+  cloudModels: Record<string, string>;
+  cloudHealth: Record<string, LocalHealthResultDto>;
   connectionHealth: LocalHealthResultDto | null;
   installProgress: { stage: string; pct: number; message: string } | null;
   error: string | null;
 
+  setSelectedTarget: (target: AiTargetSelection) => void;
+  setCloudModel: (provider: string, modelId: string) => void;
+  testCloudProvider: (provider: string) => Promise<LocalHealthResultDto | null>;
   refreshStatus: () => Promise<void>;
   loadLocalConfig: () => Promise<void>;
   saveLocalConfig: (patch: Partial<LocalAiConfigDto>) => Promise<void>;
@@ -132,9 +179,56 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
   isStreaming: false,
   status: null,
   localConfig: { ...DEFAULT_LOCAL_AI_CONFIG },
+  selectedTarget: loadInitialTarget(),
+  cloudModels: loadInitialCloudModels(),
+  cloudHealth: {},
   connectionHealth: null,
   installProgress: null,
   error: null,
+
+  setSelectedTarget: (target) => {
+    set({ selectedTarget: target, error: null });
+    try {
+      localStorage.setItem(TARGET_STORAGE_KEY, JSON.stringify(target));
+    } catch {
+      // ignore
+    }
+  },
+
+  setCloudModel: (provider, modelId) => {
+    const next = { ...get().cloudModels, [provider]: modelId.trim() };
+    set({ cloudModels: next });
+    try {
+      localStorage.setItem(CLOUD_MODELS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    const cur = get().selectedTarget;
+    if (cur.provider === provider) {
+      get().setSelectedTarget({ ...cur, modelId: modelId.trim() });
+    }
+  },
+
+  testCloudProvider: async (provider) => {
+    try {
+      const modelId = get().cloudModels[provider];
+      const res = await aiTestCloudProvider(provider, modelId);
+      set((s) => ({
+        cloudHealth: { ...s.cloudHealth, [provider]: res },
+        error: null,
+      }));
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const fail: LocalHealthResultDto = {
+        healthy: false,
+        latency_ms: 0,
+        message: msg,
+      };
+      set((s) => ({ cloudHealth: { ...s.cloudHealth, [provider]: fail } }));
+      return fail;
+    }
+  },
 
   refreshStatus: async () => {
     try {
@@ -193,7 +287,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
       installProgress: {
         stage: 'binary',
         pct: 0,
-        message: 'Starting LuminaFlow (Qwen 3.5 0.8B) installation...',
+        message: `Starting ${AI_MANIFEST.brandName} download...`,
       },
       error: null,
     });
@@ -357,6 +451,13 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
     }));
     useAppStore.getState().setAiStatus('streaming');
 
+    const target = get().selectedTarget;
+    const effectiveModelId =
+      target.modelId ||
+      (target.provider === 'luminaflow'
+        ? AI_MANIFEST.modelFilename
+        : get().cloudModels[target.provider]);
+
     if (!isTauriRuntime()) {
       if (import.meta.env.MODE === 'test') {
         const demoReply =
@@ -374,7 +475,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
                   ...m,
                   content: parsed.cleanText,
                   actions: parsed.actions,
-                  provider: 'local-qwen-3.5-0.8b',
+                  provider: target.label || AI_MANIFEST.brandName,
                 }
               : m,
           ),
@@ -383,19 +484,97 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
         return;
       }
 
-      // Live browser dev mode: stream directly from local llama-server via Vite /llama-api proxy
+      // Live browser dev mode: route to selected Cloud API or local llama-server
       const cfg = get().localConfig;
       const controller = new AbortController();
       activeBrowserAbort = controller;
       let accumulated = '';
       try {
+        const cloudMeta = CLOUD_PROVIDER_CATALOG.find(
+          (p) => p.id === target.provider,
+        );
+        if (cloudMeta) {
+          const apiKey = getBrowserDevApiKey(cloudMeta.id);
+          if (!apiKey) {
+            throw new Error(
+              `No API key configured for ${cloudMeta.label}. Add it in Settings.`,
+            );
+          }
+          const chosenModel = effectiveModelId || cloudMeta.defaultModel;
+
+          if (cloudMeta.id === 'gemini') {
+            const url = `${cloudMeta.endpoint}/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const resp = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: cfg.system_prompt }] },
+                contents: historyPayload.map((m) => ({
+                  role: m.role === 'assistant' ? 'model' : 'user',
+                  parts: [{ text: m.content }],
+                })),
+              }),
+            });
+            if (!resp.ok) {
+              throw new Error(`${cloudMeta.label} returned HTTP ${resp.status}`);
+            }
+            const data = (await resp.json()) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            };
+            accumulated = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          } else {
+            const resp = await fetch(cloudMeta.endpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+              },
+              signal: controller.signal,
+              body: JSON.stringify({
+                model: chosenModel,
+                temperature: AI_MANIFEST.runtime.chatTemperature,
+                stream: false,
+                messages: [
+                  { role: 'system', content: cfg.system_prompt },
+                  ...historyPayload,
+                ],
+              }),
+            });
+            if (!resp.ok) {
+              throw new Error(`${cloudMeta.label} returned HTTP ${resp.status}`);
+            }
+            const data = (await resp.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            accumulated = data.choices?.[0]?.message?.content ?? '';
+          }
+
+          const parsed = parseAiActionProposals(stripThinkTags(accumulated));
+          set((s) => ({
+            isStreaming: false,
+            messages: s.messages.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: parsed.cleanText,
+                    actions: parsed.actions,
+                    provider: cloudMeta.label,
+                  }
+                : m,
+            ),
+          }));
+          return;
+        }
+
+        // Local built-in LuminaFlow AI or custom local GGUF via /llama-api proxy
         const resp = await fetch('/llama-api/v1/chat/completions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
-            model: cfg.active_model || 'Qwen3.5-0.8B-LuminaFlow-FT.gguf',
-            temperature: cfg.temperature ?? 0.4,
+            model: effectiveModelId || AI_MANIFEST.modelFilename,
+            temperature: AI_MANIFEST.runtime.chatTemperature,
             stream: true,
             chat_template_kwargs: { enable_thinking: false },
             messages: [
@@ -406,7 +585,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
         });
         if (!resp.ok || !resp.body) {
           throw new Error(
-            `Local Qwen 3.5 0.8B server returned HTTP ${resp.status}`,
+            `${AI_MANIFEST.brandName} returned HTTP ${resp.status}`,
           );
         }
 
@@ -454,7 +633,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
                   ...m,
                   content: parsed.cleanText,
                   actions: parsed.actions,
-                  provider: 'Qwen 3.5 0.8B (Local)',
+                  provider: target.label || AI_MANIFEST.brandName,
                 }
               : m,
           ),
@@ -463,7 +642,9 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
         if ((err as Error)?.name !== 'AbortError') {
           set({
             error:
-              'Could not reach local Qwen 3.5 0.8B server on port 11435. Make sure llama-server.exe is running.',
+              err instanceof Error
+                ? err.message
+                : `Could not reach ${target.label || AI_MANIFEST.brandName}. Check Settings.`,
           });
         }
       } finally {
@@ -475,20 +656,16 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
     }
 
     const { settings } = useAppStore.getState();
-    const hasCloudConfigured =
-      get().status?.cloud_providers.some((p) => p.configured) ?? false;
-    // Default to Local-Only when no cloud API keys are configured
-    const useOnlyLocal =
-      settings.enable_only_local_models || !hasCloudConfigured;
-    const useLocal = true;
+    const isLocalSelection =
+      target.provider === 'luminaflow' || target.provider === 'local_custom';
 
     let accumulated = '';
     try {
       await aiChatStream(
         historyPayload,
-        useLocal,
-        useOnlyLocal,
-        settings.llama_server_port || 11435,
+        true,
+        isLocalSelection,
+        settings.llama_server_port || AI_MANIFEST.runtime.port,
         (ev) => {
           if (ev.type === 'delta' && ev.delta) {
             accumulated += ev.delta;
@@ -507,7 +684,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
                       ...m,
                       content: parsed.cleanText,
                       actions: parsed.actions,
-                      provider: ev.provider,
+                      provider: ev.provider || target.label,
                     }
                   : m,
               ),
@@ -516,6 +693,8 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
             set({ isStreaming: false, error: ev.message || 'AI error' });
           }
         },
+        target.provider,
+        effectiveModelId,
       );
     } catch (err) {
       set({

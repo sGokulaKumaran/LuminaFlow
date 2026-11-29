@@ -1438,7 +1438,7 @@ export function NotesWorkspace() {
                       type="button"
                       data-testid="structure-note-btn"
                       disabled={isStructuring}
-                      title="Structure messy note in-place with offline Qwen 3.5 0.8B (Ctrl+Z to undo)"
+                      title="Structure messy note in-place with active AI model (Ctrl+Z to undo)"
                       onClick={() => void handleStructureNote('structure')}
                       className="inline-flex items-center gap-1.5 rounded-l-lg border border-prism-cyan/40 bg-prism-indigo/15 px-2.5 py-1 text-xs font-medium text-ink hover:border-prism-cyan disabled:opacity-60 transition-colors"
                     >

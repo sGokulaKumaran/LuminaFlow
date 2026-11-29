@@ -3,45 +3,40 @@ import { open } from '@tauri-apps/plugin-dialog';
 import {
   Activity,
   Bell,
+  Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
+  Cloud,
   Cpu,
   Download,
   FolderOpen,
-  KeyRound,
+  HardDrive,
   Moon,
   Play,
-  RotateCcw,
-  Save,
-  Sliders,
+  ShieldCheck,
+  Sparkles,
   Square,
   Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { AI_MANIFEST, CLOUD_PROVIDER_CATALOG } from '../../lib/aiManifest';
 import { isTauriRuntime } from '../../lib/tauri';
 import { useAiStore } from '../../stores/useAiStore';
 import { useAppStore } from '../../stores/useAppStore';
 
-const CLOUD_PROVIDERS = [
-  { id: 'gemini', label: 'Google Gemini' },
-  { id: 'openrouter', label: 'OpenRouter' },
-  { id: 'nvidia_nim', label: 'NVIDIA NIM' },
-  { id: 'grok', label: 'xAI Grok' },
-] as const;
-
 export function SettingsWorkspace() {
   const status = useAiStore((s) => s.status);
-  const localConfig = useAiStore((s) => s.localConfig);
+  const selectedTarget = useAiStore((s) => s.selectedTarget);
+  const cloudModels = useAiStore((s) => s.cloudModels);
+  const cloudHealth = useAiStore((s) => s.cloudHealth);
   const connectionHealth = useAiStore((s) => s.connectionHealth);
   const installProgress = useAiStore((s) => s.installProgress);
   const error = useAiStore((s) => s.error);
 
   const refreshStatus = useAiStore((s) => s.refreshStatus);
-  const loadLocalConfig = useAiStore((s) => s.loadLocalConfig);
-  const saveLocalConfig = useAiStore((s) => s.saveLocalConfig);
-  const resetLocalConfig = useAiStore((s) => s.resetLocalConfig);
+  const setSelectedTarget = useAiStore((s) => s.setSelectedTarget);
+  const setCloudModel = useAiStore((s) => s.setCloudModel);
+  const testCloudProvider = useAiStore((s) => s.testCloudProvider);
   const testLocalConnection = useAiStore((s) => s.testLocalConnection);
   const installDefaultLocalModel = useAiStore(
     (s) => s.installDefaultLocalModel,
@@ -58,30 +53,23 @@ export function SettingsWorkspace() {
   const settings = useAppStore((s) => s.settings);
   const patchSettings = useAppStore((s) => s.patchSettings);
 
-  const [promptDraft, setPromptDraft] = useState(localConfig.system_prompt);
-  const [portDraft, setPortDraft] = useState(String(settings.llama_server_port || 11435));
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
-  const [cloudOpen, setCloudOpen] = useState(false);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [testingProvider, setTestingProvider] = useState<string | null>(null);
 
   useEffect(() => {
     void refreshStatus();
-    void loadLocalConfig();
-  }, [refreshStatus, loadLocalConfig]);
-
-  useEffect(() => {
-    setPromptDraft(localConfig.system_prompt);
-  }, [localConfig.system_prompt]);
-
-  useEffect(() => {
-    setPortDraft(String(settings.llama_server_port || 11435));
-  }, [settings.llama_server_port]);
+  }, [refreshStatus]);
 
   const local = status?.local;
+  const builtinReady = Boolean(
+    local?.builtin_installed ?? (local?.binary_installed && local?.model_installed),
+  );
+  const customModels = local?.custom_models ?? [];
 
   const flashSaved = (msg: string) => {
     setSavedBanner(msg);
-    setTimeout(() => setSavedBanner(null), 2400);
+    setTimeout(() => setSavedBanner(null), 2600);
   };
 
   const handleImportGguf = async () => {
@@ -95,7 +83,7 @@ export function SettingsWorkspace() {
     });
     if (typeof selected === 'string' && selected.trim()) {
       await importLocalModel(selected);
-      flashSaved('Imported & activated GGUF model.');
+      flashSaved('Imported custom local model.');
     }
   };
 
@@ -108,11 +96,11 @@ export function SettingsWorkspace() {
         <div className="flex items-center justify-between gap-4">
           <div>
             <h1 className="text-lg font-semibold text-ink">
-              Settings &amp; Local AI
+              Settings &amp; AI Models
             </h1>
             <p className="text-xs text-ink-muted">
-              Manage your offline LuminaFlow (Qwen 3.5 0.8B) model, prompt
-              behavior, appearance, and notifications.
+              Use built-in offline {AI_MANIFEST.brandName}, connect your own
+              Cloud APIs, or import a custom local model.
             </p>
           </div>
           {savedBanner && (
@@ -128,20 +116,22 @@ export function SettingsWorkspace() {
           </div>
         )}
 
-        {/* 1. LuminaFlow Offline Local Model (Qwen 3.5 0.8B + llama.cpp) */}
-        <section className="rounded-2xl border border-subtle bg-surface p-5 space-y-4">
+        {/* 1. Built-in LuminaFlow AI (Offline) */}
+        <section
+          data-testid="luminaflow-builtin-card"
+          className="rounded-2xl border border-subtle bg-surface p-5 space-y-4"
+        >
           <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-prism-indigo/15 text-prism-cyan">
-                <Cpu size={18} />
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-prism-indigo/15 text-prism-cyan">
+                <Sparkles size={19} />
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-ink">
-                  LuminaFlow Offline Model (Qwen 3.5 0.8B Fine-Tuned + llama.cpp)
+                  {AI_MANIFEST.brandName}
                 </h2>
                 <p className="text-[11px] text-ink-muted">
-                  Runs 100% locally and privately on your device — zero internet
-                  or API key required.
+                  {AI_MANIFEST.tagline}
                 </p>
               </div>
             </div>
@@ -151,106 +141,49 @@ export function SettingsWorkspace() {
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                 local?.server_running
                   ? 'bg-emerald-500/15 text-emerald-400'
-                  : local?.binary_installed && local?.model_installed
+                  : builtinReady
                     ? 'bg-amber-500/15 text-amber-400'
                     : 'bg-elevated text-ink-muted'
               }`}
             >
               {local?.server_running
-                ? 'Running'
-                : local?.binary_installed && local?.model_installed
-                  ? 'Ready (Stopped)'
-                  : 'Not Installed'}
+                ? 'Ready · Offline'
+                : builtinReady
+                  ? 'Downloaded'
+                  : 'Not Downloaded'}
             </span>
           </div>
 
-          {/* Model Picker, Port, Auto-Start */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <label className="flex flex-col gap-1 rounded-xl border border-subtle bg-canvas px-3 py-2">
-              <span className="text-[11px] text-ink-muted">Active GGUF Model</span>
-              <select
-                data-testid="local-model-select"
-                value={localConfig.active_model}
-                onChange={(e) => {
-                  void saveLocalConfig({ active_model: e.target.value });
-                  flashSaved('Active model updated.');
-                }}
-                className="bg-transparent text-xs font-medium text-ink focus:outline-none"
-              >
-                {local?.available_models && local.available_models.length > 0 ? (
-                  local.available_models.map((m) => (
-                    <option key={m} value={m} className="bg-surface text-ink">
-                      {m}
-                    </option>
-                  ))
-                ) : (
-                  <option
-                    value="Qwen3.5-0.8B-LuminaFlow-FT.gguf"
-                    className="bg-surface text-ink"
-                  >
-                    Qwen3.5-0.8B-LuminaFlow-FT.gguf
-                  </option>
-                )}
-              </select>
-            </label>
-
-            <div className="flex items-end gap-2 rounded-xl border border-subtle bg-canvas px-3 py-2">
-              <label className="flex flex-1 flex-col gap-1">
-                <span className="text-[11px] text-ink-muted">
-                  llama-server Port
-                </span>
-                <input
-                  type="number"
-                  data-testid="local-port-input"
-                  min={1024}
-                  max={65535}
-                  value={portDraft}
-                  onChange={(e) => setPortDraft(e.target.value)}
-                  className="bg-transparent text-xs font-medium text-ink focus:outline-none"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  const num = Number(portDraft);
-                  if (num >= 1024 && num <= 65535) {
-                    void patchSettings({ llama_server_port: num });
-                    flashSaved(`Port saved (${num}).`);
-                  }
-                }}
-                className="rounded-lg bg-elevated px-2 py-1 text-[11px] text-ink hover:text-prism-cyan"
-              >
-                Save
-              </button>
+          {/* Model Specs & Advantages */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+            <div className="flex items-start gap-2 rounded-xl border border-subtle bg-canvas px-3 py-2.5">
+              <HardDrive size={14} className="mt-0.5 shrink-0 text-prism-cyan" />
+              <div>
+                <div className="font-medium text-ink">
+                  Lightweight Size: {AI_MANIFEST.sizeLabel}
+                </div>
+                <div className="text-ink-muted">{AI_MANIFEST.requirements}</div>
+              </div>
             </div>
-
-            <label className="flex items-center justify-between rounded-xl border border-subtle bg-canvas px-3 py-2">
-              <span className="text-ink-secondary">Auto-start on launch</span>
-              <input
-                type="checkbox"
-                checked={localConfig.auto_start}
-                onChange={(e) =>
-                  void saveLocalConfig({ auto_start: e.target.checked })
-                }
-                className="accent-prism-cyan"
-              />
-            </label>
-
-            <label className="flex items-center justify-between rounded-xl border border-subtle bg-canvas px-3 py-2">
-              <span className="text-ink-secondary">Local-Only (Offline)</span>
-              <input
-                type="checkbox"
-                checked={settings.enable_only_local_models}
-                onChange={(e) =>
-                  void patchSettings({
-                    enable_local_models: true,
-                    enable_only_local_models: e.target.checked,
-                  })
-                }
-                className="accent-prism-cyan"
-              />
-            </label>
+            <div className="flex items-start gap-2 rounded-xl border border-subtle bg-canvas px-3 py-2.5">
+              <ShieldCheck size={14} className="mt-0.5 shrink-0 text-emerald-400" />
+              <div>
+                <div className="font-medium text-ink">100% Private &amp; Offline</div>
+                <div className="text-ink-muted">
+                  Your notes never leave your computer — zero API fees.
+                </div>
+              </div>
+            </div>
           </div>
+
+          <ul className="space-y-1.5 rounded-xl border border-subtle bg-canvas/70 px-3.5 py-2.5 text-[11px] text-ink-secondary">
+            {AI_MANIFEST.strengths.map((item) => (
+              <li key={item} className="flex items-center gap-2">
+                <Check size={12} className="shrink-0 text-prism-cyan" />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
 
           {installProgress && (
             <div className="space-y-1.5 rounded-xl border border-subtle bg-canvas p-3">
@@ -281,24 +214,40 @@ export function SettingsWorkspace() {
             </div>
           )}
 
-          {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-2">
-            {(!local?.binary_installed || !local?.model_installed) && (
+            {!builtinReady && (
               <button
                 type="button"
-                data-testid="install-local-ai-btn"
+                data-testid="download-luminaflow-btn"
                 disabled={Boolean(installProgress)}
                 onClick={() => void installDefaultLocalModel()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-prism-indigo px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-prism-indigo px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 <Download size={14} />
-                <span>Install Qwen 3.5 0.8B</span>
+                <span>Download {AI_MANIFEST.brandName}</span>
               </button>
             )}
 
-            {local?.binary_installed && local?.model_installed && (
+            {builtinReady && (
               <>
-                {local.server_running ? (
+                {selectedTarget.provider !== 'luminaflow' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedTarget({
+                        provider: 'luminaflow',
+                        label: AI_MANIFEST.brandName,
+                      });
+                      flashSaved(`Switched active model to ${AI_MANIFEST.brandName}.`);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-prism-indigo px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                  >
+                    <Sparkles size={12} />
+                    <span>Use {AI_MANIFEST.brandName}</span>
+                  </button>
+                )}
+
+                {local?.server_running ? (
                   <button
                     type="button"
                     data-testid="stop-local-ai-btn"
@@ -306,7 +255,7 @@ export function SettingsWorkspace() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-strong bg-elevated px-3 py-1.5 text-xs font-medium text-ink"
                   >
                     <Square size={12} />
-                    <span>Stop Server</span>
+                    <span>Pause Engine</span>
                   </button>
                 ) : (
                   <button
@@ -316,7 +265,7 @@ export function SettingsWorkspace() {
                     className="inline-flex items-center gap-1.5 rounded-xl bg-prism-indigo px-3 py-1.5 text-xs font-medium text-white"
                   >
                     <Play size={12} />
-                    <span>Start Server</span>
+                    <span>Start Engine</span>
                   </button>
                 )}
               </>
@@ -331,131 +280,261 @@ export function SettingsWorkspace() {
               <Activity size={13} />
               <span>Test Connection</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => void handleImportGguf()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-strong bg-canvas px-3 py-1.5 text-xs text-ink-secondary hover:border-prism-cyan hover:text-ink"
-            >
-              <Upload size={13} />
-              <span>Import .gguf</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void openModelsFolder()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-strong bg-canvas px-3 py-1.5 text-xs text-ink-secondary hover:border-prism-cyan hover:text-ink"
-            >
-              <FolderOpen size={13} />
-              <span>Models Folder</span>
-            </button>
           </div>
         </section>
 
-        {/* 2. Model Behavior & LuminaFlow System Prompt */}
+        {/* 2. Cloud API Models (Gemini, OpenRouter, NVIDIA NIM, Grok) */}
+        <section
+          data-testid="cloud-apis-section"
+          className="rounded-2xl border border-subtle bg-surface p-5 space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-elevated text-prism-cyan">
+              <Cloud size={18} />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-ink">
+                Cloud API Models
+              </h2>
+              <p className="text-[11px] text-ink-muted">
+                Add your own API keys to switch between {AI_MANIFEST.brandName}{' '}
+                and cloud models right from Chat or Notes.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {CLOUD_PROVIDER_CATALOG.map((p) => {
+              const configured =
+                status?.cloud_providers.find((c) => c.provider === p.id)
+                  ?.configured ?? false;
+              const draft = keyDrafts[p.id] ?? '';
+              const modelId = cloudModels[p.id] ?? p.defaultModel;
+              const health = cloudHealth[p.id];
+              const isSelected = selectedTarget.provider === p.id;
+
+              return (
+                <div
+                  key={p.id}
+                  data-testid={`cloud-provider-row-${p.id}`}
+                  className="space-y-2 rounded-xl border border-subtle bg-canvas p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-ink">
+                        {p.label}
+                      </span>
+                      {configured && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                          <CheckCircle2 size={10} />
+                          <span>Configured</span>
+                        </span>
+                      )}
+                      {isSelected && (
+                        <span className="rounded-full bg-prism-indigo/20 px-2 py-0.5 text-[10px] font-medium text-prism-cyan">
+                          Active
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {configured && !isSelected && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTarget({
+                              provider: p.id,
+                              modelId,
+                              label: p.label,
+                            });
+                            flashSaved(`Switched active model to ${p.label}.`);
+                          }}
+                          className="rounded-lg bg-prism-indigo px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+                        >
+                          Use Now
+                        </button>
+                      )}
+                      {configured && (
+                        <button
+                          type="button"
+                          disabled={testingProvider === p.id}
+                          onClick={async () => {
+                            setTestingProvider(p.id);
+                            await testCloudProvider(p.id);
+                            setTestingProvider(null);
+                          }}
+                          className="rounded-lg border border-strong bg-surface px-2.5 py-1 text-[11px] text-ink-secondary hover:border-prism-cyan hover:text-ink disabled:opacity-50"
+                        >
+                          {testingProvider === p.id ? 'Testing...' : 'Test'}
+                        </button>
+                      )}
+                      {configured && (
+                        <button
+                          type="button"
+                          title={`Remove ${p.label} key`}
+                          onClick={async () => {
+                            await removeApiKey(p.id);
+                            if (selectedTarget.provider === p.id) {
+                              setSelectedTarget({
+                                provider: 'luminaflow',
+                                label: AI_MANIFEST.brandName,
+                              });
+                            }
+                            flashSaved(`${p.label} key removed.`);
+                          }}
+                          className="rounded-lg p-1 text-ink-muted hover:text-rose-400"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <input
+                      type="password"
+                      data-testid={`cloud-key-input-${p.id}`}
+                      value={draft}
+                      onChange={(e) =>
+                        setKeyDrafts((prev) => ({
+                          ...prev,
+                          [p.id]: e.target.value,
+                        }))
+                      }
+                      placeholder={
+                        configured
+                          ? '•••••••••••••••• (enter new key to replace)'
+                          : `API Key (${p.placeholder})`
+                      }
+                      className="sm:col-span-6 rounded-lg border border-subtle bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      data-testid={`cloud-model-input-${p.id}`}
+                      value={modelId}
+                      onChange={(e) => setCloudModel(p.id, e.target.value)}
+                      placeholder={p.defaultModel}
+                      className="sm:col-span-4 rounded-lg border border-subtle bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-prism-cyan focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid={`cloud-save-btn-${p.id}`}
+                      disabled={!draft.trim()}
+                      onClick={async () => {
+                        await saveApiKey(p.id, draft);
+                        setKeyDrafts((prev) => ({ ...prev, [p.id]: '' }));
+                        flashSaved(`${p.label} API key saved.`);
+                      }}
+                      className="sm:col-span-2 rounded-lg bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-ink hover:text-prism-cyan disabled:opacity-40"
+                    >
+                      Save Key
+                    </button>
+                  </div>
+
+                  {health && (
+                    <div
+                      className={`rounded-lg px-2.5 py-1 text-[11px] ${
+                        health.healthy
+                          ? 'bg-emerald-500/10 text-emerald-300'
+                          : 'bg-rose-500/10 text-rose-300'
+                      }`}
+                    >
+                      {health.message}
+                      {health.healthy ? ` (${health.latency_ms}ms)` : ''}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 3. Custom Local Models (Optional Bring-Your-Own GGUF) */}
         <section className="rounded-2xl border border-subtle bg-surface p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-elevated text-prism-cyan">
-                <Sliders size={18} />
+                <Cpu size={18} />
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-ink">
-                  LuminaFlow Persona &amp; Model Tuning
+                  Custom Local Models (Optional)
                 </h2>
                 <p className="text-[11px] text-ink-muted">
-                  Edit how LuminaFlow structures messy notes, chats, and creates
-                  To-Dos &amp; Notes.
+                  Bring your own `.gguf` model file to run offline alongside{' '}
+                  {AI_MANIFEST.brandName}.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              data-testid="reset-local-prompt-btn"
-              onClick={() => {
-                void resetLocalConfig();
-                flashSaved('Reset to LuminaFlow defaults.');
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-subtle px-2.5 py-1 text-[11px] text-ink-secondary hover:border-strong hover:text-ink"
-            >
-              <RotateCcw size={12} />
-              <span>Reset</span>
-            </button>
-          </div>
 
-          <div className="space-y-2">
-            <label className="block text-[11px] font-medium text-ink-secondary">
-              System Prompt (Guidance for Qwen 3.5 0.8B)
-            </label>
-            <textarea
-              data-testid="local-system-prompt-input"
-              rows={5}
-              value={promptDraft}
-              onChange={(e) => setPromptDraft(e.target.value)}
-              className="w-full rounded-xl border border-subtle bg-canvas p-3 font-mono text-[11px] text-ink focus:border-prism-cyan focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <label className="flex flex-col gap-1.5 rounded-xl border border-subtle bg-canvas px-3 py-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-ink-muted">Temperature</span>
-                <span className="font-medium text-ink">
-                  {localConfig.temperature.toFixed(2)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1.2}
-                step={0.05}
-                value={localConfig.temperature}
-                onChange={(e) =>
-                  void saveLocalConfig({ temperature: Number(e.target.value) })
-                }
-                className="accent-prism-cyan"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1 rounded-xl border border-subtle bg-canvas px-3 py-2">
-              <span className="text-[11px] text-ink-muted">Context Window</span>
-              <select
-                value={localConfig.context_size}
-                onChange={(e) =>
-                  void saveLocalConfig({ context_size: Number(e.target.value) })
-                }
-                className="bg-transparent text-xs font-medium text-ink focus:outline-none"
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="import-custom-gguf-btn"
+                onClick={() => void handleImportGguf()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-strong bg-canvas px-3 py-1.5 text-xs text-ink-secondary hover:border-prism-cyan hover:text-ink"
               >
-                <option value={2048} className="bg-surface text-ink">
-                  2,048 tokens (Fastest)
-                </option>
-                <option value={4096} className="bg-surface text-ink">
-                  4,096 tokens (Recommended)
-                </option>
-                <option value={8192} className="bg-surface text-ink">
-                  8,192 tokens (Long Notes)
-                </option>
-              </select>
-            </label>
+                <Upload size={13} />
+                <span>Import .gguf</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void openModelsFolder()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-strong bg-canvas px-3 py-1.5 text-xs text-ink-secondary hover:border-prism-cyan hover:text-ink"
+              >
+                <FolderOpen size={13} />
+                <span>Folder</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex justify-end">
-            <button
-              type="button"
-              data-testid="save-local-prompt-btn"
-              onClick={() => {
-                void saveLocalConfig({ system_prompt: promptDraft });
-                flashSaved('Prompt & tuning saved.');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-prism-indigo px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
-            >
-              <Save size={13} />
-              <span>Save Prompt</span>
-            </button>
-          </div>
+          {customModels.length > 0 ? (
+            <div className="space-y-1.5">
+              {customModels.map((fname) => {
+                const label = fname.replace(/\.gguf$/i, '');
+                const isSelected =
+                  selectedTarget.provider === 'local_custom' &&
+                  selectedTarget.modelId === fname;
+                return (
+                  <div
+                    key={fname}
+                    className="flex items-center justify-between rounded-xl border border-subtle bg-canvas px-3 py-2 text-xs"
+                  >
+                    <span className="truncate font-medium text-ink">
+                      {label}
+                    </span>
+                    {isSelected ? (
+                      <span className="rounded-full bg-prism-indigo/20 px-2.5 py-0.5 text-[10px] font-medium text-prism-cyan">
+                        Active
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedTarget({
+                            provider: 'local_custom',
+                            modelId: fname,
+                            label,
+                          });
+                          flashSaved(`Switched active model to ${label}.`);
+                        }}
+                        className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink hover:text-prism-cyan"
+                      >
+                        Use Now
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-[11px] text-ink-muted">
+              No custom local models imported yet.
+            </p>
+          )}
         </section>
 
-        {/* 3. General & Notifications */}
+        {/* 4. Appearance & Notifications */}
         <section className="rounded-2xl border border-subtle bg-surface p-5 space-y-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-elevated text-prism-cyan">
@@ -542,98 +621,6 @@ export function SettingsWorkspace() {
               />
             </div>
           </div>
-        </section>
-
-        {/* 4. Optional Cloud API Keys (Collapsed by Default for Local-Only Focus) */}
-        <section className="rounded-2xl border border-subtle bg-surface p-4">
-          <button
-            type="button"
-            data-testid="toggle-cloud-keys-btn"
-            onClick={() => setCloudOpen((v) => !v)}
-            className="flex w-full items-center justify-between text-left"
-          >
-            <div className="flex items-center gap-2.5">
-              <KeyRound size={16} className="text-ink-muted" />
-              <div>
-                <h2 className="text-xs font-semibold text-ink">
-                  Advanced: Cloud API Keys (Optional)
-                </h2>
-                <p className="text-[11px] text-ink-muted">
-                  Not needed for offline Qwen 3.5 0.8B. Expand only if you want
-                  cloud fallback later.
-                </p>
-              </div>
-            </div>
-            {cloudOpen ? (
-              <ChevronDown size={15} className="text-ink-muted" />
-            ) : (
-              <ChevronRight size={15} className="text-ink-muted" />
-            )}
-          </button>
-
-          {cloudOpen && (
-            <div className="mt-4 space-y-2.5">
-              {CLOUD_PROVIDERS.map((p) => {
-                const configured =
-                  status?.cloud_providers.find((c) => c.provider === p.id)
-                    ?.configured ?? false;
-                const draft = keyDrafts[p.id] ?? '';
-                return (
-                  <div
-                    key={p.id}
-                    className="flex items-center gap-2 rounded-xl border border-subtle bg-canvas px-3 py-2"
-                  >
-                    <div className="w-28 shrink-0">
-                      <span className="text-xs font-medium text-ink">
-                        {p.label}
-                      </span>
-                      {configured && (
-                        <span className="ml-1.5 inline-flex items-center text-[10px] text-emerald-400">
-                          <CheckCircle2 size={10} />
-                        </span>
-                      )}
-                    </div>
-                    <input
-                      type="password"
-                      value={draft}
-                      onChange={(e) =>
-                        setKeyDrafts((prev) => ({
-                          ...prev,
-                          [p.id]: e.target.value,
-                        }))
-                      }
-                      placeholder={
-                        configured ? '••••••••••••••••' : `Enter ${p.label} key`
-                      }
-                      className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-ink-muted focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={!draft.trim()}
-                      onClick={async () => {
-                        await saveApiKey(p.id, draft);
-                        setKeyDrafts((prev) => ({ ...prev, [p.id]: '' }));
-                        flashSaved(`${p.label} key saved.`);
-                      }}
-                      className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink hover:text-prism-cyan disabled:opacity-40"
-                    >
-                      Save
-                    </button>
-                    {configured && (
-                      <button
-                        type="button"
-                        title={`Remove ${p.label} key`}
-                        onClick={() => void removeApiKey(p.id)}
-                        className="rounded-lg p-1 text-ink-muted hover:text-rose-400"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </section>
       </div>
     </div>
