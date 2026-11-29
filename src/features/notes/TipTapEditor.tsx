@@ -69,6 +69,7 @@ export interface TipTapEditorProps {
   onEditorReady?: (editor: Editor | null) => void;
   showToolbar?: boolean;
   autoFocus?: boolean;
+  compact?: boolean;
 }
 
 export function TipTapEditor({
@@ -81,14 +82,20 @@ export function TipTapEditor({
   onEditorReady,
   showToolbar = true,
   autoFocus = false,
+  compact = false,
 }: TipTapEditorProps) {
   const [imagePopoverOpen, setImagePopoverOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [imageAlt, setImageAlt] = useState('');
 
   const lastLoadedPageIdRef = useRef<string>(pageId);
+  const hasAutoFocusedRef = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const showToolbarRef = useRef(showToolbar);
+  showToolbarRef.current = showToolbar;
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
 
   const editorRef = useRef<Editor | null>(null);
 
@@ -199,8 +206,13 @@ export function TipTapEditor({
 
   useEffect(() => {
     onEditorReady?.(editor);
-    if (editor && autoFocus) {
-      editor.commands.focus('end');
+    if (editor && autoFocus && !hasAutoFocusedRef.current) {
+      hasAutoFocusedRef.current = true;
+      requestAnimationFrame(() => {
+        if (!editor.isDestroyed) {
+          editor.commands.focus('end');
+        }
+      });
     }
   }, [editor, onEditorReady, autoFocus]);
 
@@ -492,95 +504,103 @@ export function TipTapEditor({
         </div>
       )}
 
-      {/* Selection Bubble Menu */}
-      {editor && (
-        <BubbleMenu
-          editor={editor}
-          tippyOptions={{ duration: 120 }}
-          shouldShow={({ editor: ed, state }) =>
-            !state.selection.empty &&
-            !ed.isActive('codeBlock') &&
-            !ed.isActive('image')
-          }
-        >
-          <div
-            data-testid="editor-bubble-menu"
-            className="flex items-center gap-0.5 rounded-xl border border-strong bg-surface p-1 shadow-prism"
+      {/* Selection Bubble Menu — wrapped in a stable div and never conditionally
+          unmounted on toolbar toggle so Tippy's DOM reparenting cannot trigger
+          React's removeChild NotFoundError when switching panels */}
+      <div className="contents">
+        {editor && (
+          <BubbleMenu
+            editor={editor}
+            tippyOptions={{ duration: 120, appendTo: () => document.body }}
+            shouldShow={({ editor: ed, state }) =>
+              !ed.isDestroyed &&
+              (!compactRef.current || showToolbarRef.current) &&
+              !state.selection.empty &&
+              !ed.isActive('codeBlock') &&
+              !ed.isActive('image')
+            }
           >
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().toggleBold().run()}
-              className={`rounded-md p-1.5 text-xs ${
-                editor.isActive('bold')
-                  ? 'bg-elevated text-prism-cyan'
-                  : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-              }`}
-              title="Bold"
+            <div
+              data-testid="editor-bubble-menu"
+              className="flex items-center gap-0.5 rounded-xl border border-strong bg-surface p-1 shadow-prism"
             >
-              <Bold size={13} strokeWidth={1.5} />
-            </button>
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().toggleItalic().run()}
-              className={`rounded-md p-1.5 text-xs ${
-                editor.isActive('italic')
-                  ? 'bg-elevated text-prism-cyan'
-                  : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-              }`}
-              title="Italic"
-            >
-              <Italic size={13} strokeWidth={1.5} />
-            </button>
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().toggleCode().run()}
-              className={`rounded-md p-1.5 text-xs ${
-                editor.isActive('code')
-                  ? 'bg-elevated text-prism-cyan'
-                  : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-              }`}
-              title="Inline Code"
-            >
-              <Code size={13} strokeWidth={1.5} />
-            </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().toggleBold().run()}
+                className={`rounded-md p-1.5 text-xs ${
+                  editor.isActive('bold')
+                    ? 'bg-elevated text-prism-cyan'
+                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                }`}
+                title="Bold"
+              >
+                <Bold size={13} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().toggleItalic().run()}
+                className={`rounded-md p-1.5 text-xs ${
+                  editor.isActive('italic')
+                    ? 'bg-elevated text-prism-cyan'
+                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                }`}
+                title="Italic"
+              >
+                <Italic size={13} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().toggleCode().run()}
+                className={`rounded-md p-1.5 text-xs ${
+                  editor.isActive('code')
+                    ? 'bg-elevated text-prism-cyan'
+                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                }`}
+                title="Inline Code"
+              >
+                <Code size={13} strokeWidth={1.5} />
+              </button>
 
-            <span className="mx-1 h-4 w-px bg-border-subtle" />
+              <span className="mx-1 h-4 w-px bg-border-subtle" />
 
-            <button
-              type="button"
-              data-testid="inline-ai-rewrite"
-              onClick={() => void handleInlineAi('rewrite', getSelectedText())}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
-            >
-              <Wand2 size={12} strokeWidth={1.5} className="text-prism-cyan" />
-              <span>Rewrite</span>
-            </button>
-            <button
-              type="button"
-              data-testid="inline-ai-summarize"
-              onClick={() => void handleInlineAi('summarize', getSelectedText())}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
-            >
-              <Sparkles size={12} strokeWidth={1.5} className="text-prism-cyan" />
-              <span>Summarize</span>
-            </button>
-            <button
-              type="button"
-              data-testid="inline-ai-extract-todos"
-              onClick={() =>
-                void handleInlineAi('extract_todos', getSelectedText())
-              }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
-            >
-              <ListChecks size={12} strokeWidth={1.5} className="text-prism-cyan" />
-              <span>Extract To-Dos</span>
-            </button>
-          </div>
-        </BubbleMenu>
-      )}
+              <button
+                type="button"
+                data-testid="inline-ai-rewrite"
+                onClick={() => void handleInlineAi('rewrite', getSelectedText())}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
+              >
+                <Wand2 size={12} strokeWidth={1.5} className="text-prism-cyan" />
+                <span>Rewrite</span>
+              </button>
+              <button
+                type="button"
+                data-testid="inline-ai-summarize"
+                onClick={() => void handleInlineAi('summarize', getSelectedText())}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
+              >
+                <Sparkles size={12} strokeWidth={1.5} className="text-prism-cyan" />
+                <span>Summarize</span>
+              </button>
+              <button
+                type="button"
+                data-testid="inline-ai-extract-todos"
+                onClick={() =>
+                  void handleInlineAi('extract_todos', getSelectedText())
+                }
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
+              >
+                <ListChecks size={12} strokeWidth={1.5} className="text-prism-cyan" />
+                <span>Extract To-Dos</span>
+              </button>
+            </div>
+          </BubbleMenu>
+        )}
+      </div>
 
       {/* Editor Surface */}
-      <div className="lumina-tiptap min-h-0 flex-1 overflow-y-auto pr-2">
+      <div
+        className={`lumina-tiptap ${compact ? 'lumina-tiptap-compact' : ''} min-h-0 flex-1 overflow-y-auto pr-2`}
+      >
         <EditorContent editor={editor} />
       </div>
     </div>

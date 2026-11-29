@@ -1,9 +1,12 @@
 import {
+  Component,
   useCallback,
   useEffect,
   useRef,
   useState,
+  type ErrorInfo,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from 'react';
 import {
   ArrowUpRight,
@@ -37,6 +40,13 @@ import { useNotesStore, type InlineAiNotice } from '../../stores/useNotesStore';
 import { TipTapEditor } from './TipTapEditor';
 
 type CanvasTool = 'type' | 'pen' | 'highlighter' | 'eraser' | CanvasShapeKind;
+type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+
+// OneNote Outline layout bounds (mirrors Jot::PropertySpace_Jot11 layout limits)
+const MIN_CONTAINER_WIDTH = 180;
+const MAX_CONTAINER_WIDTH = 1200;
+const MIN_CONTAINER_HEIGHT = 72;
+const MAX_CONTAINER_HEIGHT = 2000;
 
 const NOTE_TAGS = [
   { label: '★ Important', text: '★ [Important] ' },
@@ -201,7 +211,57 @@ export interface FreestyleCanvasProps {
   onDismissNotice?: () => void;
 }
 
-export function FreestyleCanvas({
+class CanvasErrorBoundary extends Component<
+  { children: ReactNode; resetKey: string },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error): { hasError: boolean; message: string } {
+    return { hasError: true, message: error?.message || String(error) };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('FreestyleCanvas recovered from error:', error, info);
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-subtle bg-canvas p-6 text-center text-xs text-ink-secondary">
+          <p className="font-medium text-ink">Canvas recovered from an editor state reset.</p>
+          {this.state.message && (
+            <p className="max-w-md text-[11px] text-rose-400">{this.state.message}</p>
+          )}
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="rounded-lg bg-prism-indigo px-3 py-1.5 text-xs font-medium text-white"
+          >
+            Reload Canvas
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export function FreestyleCanvas(props: FreestyleCanvasProps) {
+  return (
+    <CanvasErrorBoundary resetKey={props.pageId}>
+      <FreestyleCanvasInner {...props} />
+    </CanvasErrorBoundary>
+  );
+}
+
+function FreestyleCanvasInner({
   pageId,
   contentJson,
   onChange,
@@ -243,6 +303,8 @@ export function FreestyleCanvas({
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const lastPageIdRef = useRef(pageId);
+  const docRef = useRef(doc);
+  docRef.current = doc;
 
   useEffect(() => {
     if (lastPageIdRef.current !== pageId) {
@@ -284,24 +346,17 @@ export function FreestyleCanvas({
           return;
         }
         e.preventDefault();
-        setDoc((prev) => {
-          const next = {
-            ...prev,
-            shapes: prev.shapes.filter((s) => s.id !== selectedShapeId),
-          };
-          const plainText = next.containers
-            .map((c) => extractPlainTextFromDoc(c.content))
-            .filter(Boolean)
-            .join('\n');
-          onChange(JSON.stringify(next), plainText);
-          return next;
+        const prev = docRef.current;
+        emitChange({
+          ...prev,
+          shapes: prev.shapes.filter((s) => s.id !== selectedShapeId),
         });
         setSelectedShapeId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedShapeId, onChange]);
+  }, [selectedShapeId, emitChange]);
 
   // Close canvas right-click menu on outside click
   useEffect(() => {
@@ -319,22 +374,16 @@ export function FreestyleCanvas({
       } catch {
         // fallback
       }
-      setDoc((prev) => {
-        const next: OneNoteCanvasDoc = {
-          ...prev,
-          containers: prev.containers.map((c) =>
-            c.id === containerId ? { ...c, content: parsedContent } : c,
-          ),
-        };
-        const plainText = next.containers
-          .map((c) => extractPlainTextFromDoc(c.content))
-          .filter(Boolean)
-          .join('\n');
-        onChange(JSON.stringify(next), plainText);
-        return next;
-      });
+      const prev = docRef.current;
+      const next: OneNoteCanvasDoc = {
+        ...prev,
+        containers: prev.containers.map((c) =>
+          c.id === containerId ? { ...c, content: parsedContent } : c,
+        ),
+      };
+      emitChange(next);
     },
-    [onChange],
+    [emitChange],
   );
 
   const startContainerDrag = (
@@ -368,72 +417,142 @@ export function FreestyleCanvas({
     const onUp = (ev: MouseEvent) => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      setDoc((latest) => {
-        const dragged = latest.containers.find((c) => c.id === container.id);
-        // Shift+Drag over another container merges them (OneNote behavior)
-        if (ev.shiftKey && dragged) {
-          const target = latest.containers.find(
-            (c) =>
-              c.id !== dragged.id &&
-              dragged.x >= c.x - 40 &&
-              dragged.x <= c.x + c.width &&
-              Math.abs(dragged.y - c.y) < 120,
-          );
-          if (target) {
-            const targetNodes = Array.isArray(target.content.content)
-              ? (target.content.content as unknown[])
-              : [];
-            const draggedNodes = Array.isArray(dragged.content.content)
-              ? (dragged.content.content as unknown[])
-              : [];
-            const mergedDoc: OneNoteCanvasDoc = {
-              ...latest,
-              containers: latest.containers
-                .filter((c) => c.id !== dragged.id)
-                .map((c) =>
-                  c.id === target.id
-                    ? {
-                        ...c,
-                        content: {
-                          type: 'doc',
-                          content: [...targetNodes, ...draggedNodes],
-                        },
-                      }
-                    : c,
-                ),
-            };
-            emitChange(mergedDoc);
-            setActiveContainerId(target.id);
-            return mergedDoc;
-          }
+      const latest = docRef.current;
+      const dragged = latest.containers.find((c) => c.id === container.id);
+      if (ev.shiftKey && dragged) {
+        const target = latest.containers.find(
+          (c) =>
+            c.id !== dragged.id &&
+            dragged.x >= c.x - 40 &&
+            dragged.x <= c.x + c.width &&
+            Math.abs(dragged.y - c.y) < 120,
+        );
+        if (target) {
+          const targetNodes = Array.isArray(target.content.content)
+            ? (target.content.content as unknown[])
+            : [];
+          const draggedNodes = Array.isArray(dragged.content.content)
+            ? (dragged.content.content as unknown[])
+            : [];
+          const mergedDoc: OneNoteCanvasDoc = {
+            ...latest,
+            containers: latest.containers
+              .filter((c) => c.id !== dragged.id)
+              .map((c) =>
+                c.id === target.id
+                  ? {
+                      ...c,
+                      content: {
+                        type: 'doc',
+                        content: [...targetNodes, ...draggedNodes],
+                      },
+                    }
+                  : c,
+              ),
+          };
+          emitChange(mergedDoc);
+          setActiveContainerId(target.id);
+          return;
         }
-        emitChange(latest);
-        return latest;
-      });
+      }
+      emitChange(latest);
     };
 
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
 
+  const resetContainerAutoSize = (containerId: string) => {
+    const prev = docRef.current;
+    emitChange({
+      ...prev,
+      containers: prev.containers.map((c) =>
+        c.id === containerId
+          ? { ...c, height: undefined, isSizeSetByUser: false }
+          : c,
+      ),
+    });
+  };
+
   const startContainerResize = (
     container: CanvasContainer,
-    e: ReactMouseEvent<HTMLButtonElement>,
+    dir: ResizeDirection,
+    e: ReactMouseEvent<HTMLElement>,
   ) => {
     e.preventDefault();
     e.stopPropagation();
+    setActiveContainerId(container.id);
+    setSelectedShapeId(null);
+
     const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = container.x;
+    const origY = container.y;
     const origW = container.width;
 
+    // Measure actual rendered height when height is still auto-sized
+    const hostEl = (e.currentTarget as HTMLElement).closest(
+      '[data-container-id]',
+    ) as HTMLElement | null;
+    const measuredH = hostEl
+      ? Math.round(hostEl.getBoundingClientRect().height / zoom)
+      : MIN_CONTAINER_HEIGHT;
+    const origH = Math.max(MIN_CONTAINER_HEIGHT, container.height ?? measuredH);
+
+    const hasW = dir === 'w' || dir === 'nw' || dir === 'sw';
+    const hasE = dir === 'e' || dir === 'ne' || dir === 'se';
+    const hasN = dir === 'n' || dir === 'nw' || dir === 'ne';
+    const hasS = dir === 's' || dir === 'sw' || dir === 'se';
+
     const onMove = (ev: MouseEvent) => {
-      const nextW = Math.min(
-        720,
-        Math.max(220, origW + (ev.clientX - startX) / zoom),
-      );
+      const dx = (ev.clientX - startX) / zoom;
+      const dy = (ev.clientY - startY) / zoom;
+      let nextX = origX;
+      let nextY = origY;
+      let nextW = origW;
+      let nextH: number | undefined = container.height;
+
+      if (hasW) {
+        const clampedDx = Math.min(origW - MIN_CONTAINER_WIDTH, dx);
+        nextX = Math.max(0, Math.round(origX + clampedDx));
+        nextW = Math.min(
+          MAX_CONTAINER_WIDTH,
+          Math.max(MIN_CONTAINER_WIDTH, Math.round(origW - (nextX - origX))),
+        );
+      } else if (hasE) {
+        nextW = Math.min(
+          MAX_CONTAINER_WIDTH,
+          Math.max(MIN_CONTAINER_WIDTH, Math.round(origW + dx)),
+        );
+      }
+
+      if (hasN) {
+        const clampedDy = Math.min(origH - MIN_CONTAINER_HEIGHT, dy);
+        nextY = Math.max(0, Math.round(origY + clampedDy));
+        nextH = Math.min(
+          MAX_CONTAINER_HEIGHT,
+          Math.max(MIN_CONTAINER_HEIGHT, Math.round(origH - (nextY - origY))),
+        );
+      } else if (hasS) {
+        nextH = Math.min(
+          MAX_CONTAINER_HEIGHT,
+          Math.max(MIN_CONTAINER_HEIGHT, Math.round(origH + dy)),
+        );
+      }
+
       setDoc((prev) => ({
         ...prev,
         containers: prev.containers.map((c) =>
-          c.id === container.id ? { ...c, width: nextW } : c,
+          c.id === container.id
+            ? {
+                ...c,
+                x: nextX,
+                y: nextY,
+                width: nextW,
+                ...(nextH !== undefined ? { height: nextH } : {}),
+                isSizeSetByUser: true,
+              }
+            : c,
         ),
       }));
     };
@@ -441,10 +560,7 @@ export function FreestyleCanvas({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      setDoc((latest) => {
-        emitChange(latest);
-        return latest;
-      });
+      emitChange(docRef.current);
     };
 
     window.addEventListener('mousemove', onMove);
@@ -479,10 +595,7 @@ export function FreestyleCanvas({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      setDoc((latest) => {
-        emitChange(latest);
-        return latest;
-      });
+      emitChange(docRef.current);
     };
 
     window.addEventListener('mousemove', onMove);
@@ -1038,8 +1151,18 @@ export function FreestyleCanvas({
           style={{
             transform: `scale(${zoom})`,
             transformOrigin: 'top left',
+            minWidth: `${Math.max(
+              1400,
+              ...doc.containers.map((c) => c.x + c.width + 240),
+              ...doc.shapes.map((s) => s.x + Math.abs(s.width) + 240),
+            )}px`,
+            minHeight: `${Math.max(
+              1200,
+              ...doc.containers.map((c) => c.y + (c.height ?? 300) + 240),
+              ...doc.shapes.map((s) => s.y + Math.abs(s.height) + 240),
+            )}px`,
           }}
-          className="relative min-h-[1200px] min-w-[1400px]"
+          className="relative"
         >
           {/* SVG Layer for Shapes & Freehand Ink */}
           <svg
@@ -1102,39 +1225,36 @@ export function FreestyleCanvas({
           {/* Invisible-until-hover/focus OneNote Note Containers */}
           {doc.containers.map((container) => {
             const isActive = activeContainerId === container.id;
+            const handleVisibility = isActive
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100';
             return (
               <div
                 key={container.id}
+                data-container-id={container.id}
                 data-testid={`note-container-${container.id}`}
                 onMouseDown={() => {
                   setActiveContainerId(container.id);
                   setSelectedShapeId(null);
-                  const pruned = doc.containers.filter(
-                    (c) => c.id === container.id || !isContainerEmpty(c),
-                  );
-                  if (pruned.length !== doc.containers.length) {
-                    emitChange({ ...doc, containers: pruned });
-                  }
                 }}
                 onFocus={() => setActiveContainerId(container.id)}
                 style={{
                   left: `${container.x}px`,
                   top: `${container.y}px`,
                   width: `${container.width}px`,
+                  minHeight: container.height
+                    ? `${container.height}px`
+                    : undefined,
                 }}
-                className={`group absolute rounded-lg border transition-colors ${
+                className={`group absolute flex flex-col rounded-lg border transition-colors ${
                   isActive
-                    ? 'border-prism-cyan/50 bg-transparent'
-                    : 'border-transparent bg-transparent hover:border-strong/70'
+                    ? 'z-10 border-prism-cyan/60 bg-transparent'
+                    : 'z-0 border-transparent bg-transparent hover:border-strong/70'
                 }`}
               >
                 {/* Container Move & Resize Handle Bar */}
                 <div
-                  className={`flex items-center justify-between px-2 py-0.5 transition-opacity ${
-                    isActive
-                      ? 'opacity-100'
-                      : 'opacity-0 group-hover:opacity-100'
-                  }`}
+                  className={`flex items-center justify-between px-2 py-0.5 transition-opacity ${handleVisibility}`}
                 >
                   <button
                     type="button"
@@ -1165,8 +1285,9 @@ export function FreestyleCanvas({
                     })()}
                     <button
                       type="button"
-                      title="Drag to resize width"
-                      onMouseDown={(e) => startContainerResize(container, e)}
+                      title="Drag to resize width (double-click any handle to auto-fit height)"
+                      onMouseDown={(e) => startContainerResize(container, 'e', e)}
+                      onDoubleClick={() => resetContainerAutoSize(container.id)}
                       className="cursor-ew-resize px-1 text-[10px] text-ink-muted hover:text-prism-cyan"
                     >
                       ↔
@@ -1191,10 +1312,11 @@ export function FreestyleCanvas({
                   </div>
                 </div>
 
-                <div className="px-2 pb-2">
+                <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">
                   <TipTapEditor
                     pageId={`${pageId}:${container.id}`}
                     contentJson={JSON.stringify(container.content)}
+                    compact
                     showToolbar={isActive || doc.containers.length === 1}
                     autoFocus={autoFocusContainerId === container.id}
                     onChange={(nextJson) =>
@@ -1205,6 +1327,66 @@ export function FreestyleCanvas({
                     onDismissNotice={onDismissNotice}
                   />
                 </div>
+
+                {/* 8-Direction Resize Handles (Edges z-20, Corners z-30 — rendered
+                    after content so editor DOM never intercepts edge/corner grabs) */}
+                <span
+                  aria-label="Resize top edge"
+                  title="Drag to resize height (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'n', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute -top-1 left-2 right-2 z-20 h-2 cursor-ns-resize transition-opacity ${handleVisibility}`}
+                />
+                <span
+                  aria-label="Resize bottom edge"
+                  title="Drag to resize height (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 's', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute -bottom-1 left-2 right-2 z-20 h-2 cursor-ns-resize transition-opacity ${handleVisibility}`}
+                />
+                <span
+                  aria-label="Resize left edge"
+                  title="Drag to resize width (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'w', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute bottom-2 -left-1 top-2 z-20 w-2 cursor-ew-resize transition-opacity ${handleVisibility}`}
+                />
+                <span
+                  aria-label="Resize right edge"
+                  title="Drag to resize width (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'e', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute bottom-2 -right-1 top-2 z-20 w-2 cursor-ew-resize transition-opacity ${handleVisibility}`}
+                />
+
+                <span
+                  aria-label="Resize top-left"
+                  title="Drag to resize (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'nw', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute -left-1.5 -top-1.5 z-30 h-3 w-3 cursor-nwse-resize rounded-full border border-canvas bg-prism-cyan shadow-sm transition-opacity ${handleVisibility}`}
+                />
+                <span
+                  aria-label="Resize top-right"
+                  title="Drag to resize (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'ne', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute -right-1.5 -top-1.5 z-30 h-3 w-3 cursor-nesw-resize rounded-full border border-canvas bg-prism-cyan shadow-sm transition-opacity ${handleVisibility}`}
+                />
+                <span
+                  aria-label="Resize bottom-left"
+                  title="Drag to resize (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'sw', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute -bottom-1.5 -left-1.5 z-30 h-3 w-3 cursor-nesw-resize rounded-full border border-canvas bg-prism-cyan shadow-sm transition-opacity ${handleVisibility}`}
+                />
+                <span
+                  aria-label="Resize bottom-right"
+                  title="Drag to resize (double-click to auto-fit)"
+                  onMouseDown={(e) => startContainerResize(container, 'se', e)}
+                  onDoubleClick={() => resetContainerAutoSize(container.id)}
+                  className={`absolute -bottom-1.5 -right-1.5 z-30 h-3 w-3 cursor-nwse-resize rounded-full border border-canvas bg-prism-cyan shadow-sm transition-opacity ${handleVisibility}`}
+                />
               </div>
             );
           })}

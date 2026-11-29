@@ -196,6 +196,8 @@ export interface CanvasContainer {
   x: number;
   y: number;
   width: number;
+  height?: number;
+  isSizeSetByUser?: boolean;
   content: Record<string, unknown>;
 }
 

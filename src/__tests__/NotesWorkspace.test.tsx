@@ -182,5 +182,59 @@ describe('NotesWorkspace & ExportModal integration', () => {
     await waitFor(() => {
       expect(screen.getAllByTestId(/^note-container-/)).toHaveLength(1);
     });
+
+    // Clicking between two containers does not crash the canvas
+    fireEvent.click(screen.getByTestId('add-note-container-btn'));
+    const containers = await screen.findAllByTestId(/^note-container-/);
+    expect(containers.length).toBeGreaterThanOrEqual(1);
+    fireEvent.mouseDown(containers[0]);
+    expect(screen.getByTestId('freestyle-canvas')).toBeInTheDocument();
+  });
+
+  it('supports 8-direction container resizing, auto-fit double-click, and safe panel switching', async () => {
+    render(<App />);
+    await screen.findByTestId('freestyle-canvas');
+
+    const container = screen.getAllByTestId(/^note-container-/)[0];
+    const initialWidth = parseInt(container.style.width, 10);
+
+    // Resize bottom-right corner (changes both width and minHeight)
+    const seHandle = container.querySelector(
+      '[aria-label="Resize bottom-right"]',
+    ) as HTMLElement;
+    expect(seHandle).not.toBeNull();
+    fireEvent.mouseDown(seHandle, { clientX: 400, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 520, clientY: 340 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      expect(parseInt(container.style.width, 10)).toBe(initialWidth + 120);
+      expect(parseInt(container.style.minHeight, 10)).toBeGreaterThanOrEqual(140);
+    });
+
+    // Resize bottom edge (vertical only)
+    const sHandle = container.querySelector(
+      '[aria-label="Resize bottom edge"]',
+    ) as HTMLElement;
+    expect(sHandle).not.toBeNull();
+    const heightBeforeS = parseInt(container.style.minHeight, 10);
+    fireEvent.mouseDown(sHandle, { clientX: 300, clientY: 340 });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 400 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      expect(parseInt(container.style.minHeight, 10)).toBe(heightBeforeS + 60);
+    });
+
+    // Double-click any handle resets explicit height back to auto-fit
+    fireEvent.doubleClick(sHandle);
+    await waitFor(() => {
+      expect(container.style.minHeight).toBe('');
+    });
+
+    // No error boundary fallback should ever appear
+    expect(
+      screen.queryByText('Canvas recovered from an editor state reset.'),
+    ).not.toBeInTheDocument();
   });
 });
