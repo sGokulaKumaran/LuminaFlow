@@ -15,13 +15,15 @@ import TableHeader from '@tiptap/extension-table-header';
 import TableRow from '@tiptap/extension-table-row';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
-import { BubbleMenu, EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   CheckSquare,
-  Code,
   Code2,
   Heading1,
   Heading2,
@@ -30,24 +32,33 @@ import {
   Image as ImageIcon,
   Info,
   Italic,
-  ListChecks,
+  RemoveFormatting,
   Sparkles,
   Strikethrough,
   Table as TableIcon,
   Underline,
   Upload,
-  Wand2,
   X,
 } from 'lucide-react';
 import type { InlineAiAction, InlineAiResultDto } from '../../lib/types';
 import type { InlineAiNotice } from '../../stores/useNotesStore';
 import { CalloutNode } from './extensions/CalloutNode';
-import { HighlightMark, UnderlineMark } from './extensions/InlineFormatting';
+import {
+  FONT_SIZE_OPTIONS,
+  FontSizeMark,
+  HIGHLIGHT_COLOR_PALETTE,
+  HighlightMark,
+  TEXT_COLOR_PALETTE,
+  TextAlignExtension,
+  TextColorMark,
+  UnderlineMark,
+} from './extensions/InlineFormatting';
 import {
   buildSlashCommandItems,
   createSlashSuggestion,
   SlashCommand,
 } from './extensions/SlashCommand';
+import { SelectionFloatie } from './SelectionFloatie';
 import './editor.css';
 
 const lowlight = createLowlight(common);
@@ -95,16 +106,30 @@ export function TipTapEditor({
   const [imagePopoverOpen, setImagePopoverOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [imageAlt, setImageAlt] = useState('');
+  const [toolbarSubmenu, setToolbarSubmenu] = useState<
+    'textColor' | 'highlightColor' | 'fontSize' | null
+  >(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!toolbarSubmenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        toolbarRef.current &&
+        !toolbarRef.current.contains(e.target as Node)
+      ) {
+        setToolbarSubmenu(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [toolbarSubmenu]);
 
   const lastLoadedPageIdRef = useRef<string>(pageId);
   const lastSyncVersionRef = useRef<number>(externalSyncVersion);
   const hasAutoFocusedRef = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const showToolbarRef = useRef(showToolbar);
-  showToolbarRef.current = showToolbar;
-  const compactRef = useRef(compact);
-  compactRef.current = compact;
 
   const editorRef = useRef<Editor | null>(null);
 
@@ -171,6 +196,9 @@ export function TipTapEditor({
       }),
       UnderlineMark,
       HighlightMark,
+      TextColorMark,
+      FontSizeMark,
+      TextAlignExtension,
       Placeholder.configure({
         placeholder: "Start writing, or type '/' for blocks & AI commands...",
       }),
@@ -271,17 +299,19 @@ export function TipTapEditor({
     e.target.value = '';
   };
 
-  const getSelectedText = (): string => {
-    if (!editor) return '';
-    const { from, to } = editor.state.selection;
-    return editor.state.doc.textBetween(from, to, ' ').trim() || editor.getText();
-  };
+  const activeTextColor =
+    (editor?.getAttributes('textColor').color as string | undefined) || '';
+  const activeHighlightColor =
+    (editor?.getAttributes('highlight').color as string | undefined) || '';
+  const activeFontSize =
+    (editor?.getAttributes('fontSize').size as string | undefined) || '';
 
   return (
     <div data-testid="tiptap-editor" className="flex min-h-0 flex-1 flex-col">
       {/* Compact Block Toolbar */}
       {showToolbar && (
         <div
+          ref={toolbarRef}
           data-testid="editor-toolbar"
           className="relative flex flex-wrap items-center gap-1 border-b border-subtle pb-2 mb-2"
         >
@@ -389,19 +419,215 @@ export function TipTapEditor({
         >
           <Strikethrough size={15} strokeWidth={1.5} />
         </button>
+        {/* Text Color Picker */}
+        <div className="relative">
+          <button
+            type="button"
+            data-testid="toolbar-text-color"
+            title="Text Color"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              setToolbarSubmenu((m) => (m === 'textColor' ? null : 'textColor'))
+            }
+            className="flex flex-col items-center justify-center rounded-md px-1.5 py-1 text-xs font-bold text-ink-secondary hover:bg-elevated hover:text-ink transition-colors"
+          >
+            <span className="leading-none text-[11px]">A</span>
+            <span
+              className="mt-0.5 h-1 w-3.5 rounded-full"
+              style={{ backgroundColor: activeTextColor || 'var(--prism-cyan)' }}
+            />
+          </button>
+          {toolbarSubmenu === 'textColor' && (
+            <div
+              data-testid="toolbar-text-color-popover"
+              onMouseDown={(e) => e.preventDefault()}
+              className="absolute left-0 top-full z-40 mt-1 flex w-40 flex-wrap gap-1.5 rounded-xl border border-strong bg-surface p-2 shadow-xl"
+            >
+              {TEXT_COLOR_PALETTE.map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  data-testid={`toolbar-text-color-${c.label.toLowerCase()}`}
+                  title={c.label}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (c.value) {
+                      editor?.chain().focus().setTextColor(c.value).run();
+                    } else {
+                      editor?.chain().focus().unsetTextColor().run();
+                    }
+                    setToolbarSubmenu(null);
+                  }}
+                  style={{ backgroundColor: c.value || 'transparent' }}
+                  className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 ${
+                    c.value === activeTextColor
+                      ? 'border-white ring-2 ring-prism-cyan'
+                      : 'border-strong'
+                  } ${!c.value ? 'flex items-center justify-center text-[9px] text-ink-muted' : ''}`}
+                >
+                  {!c.value ? '×' : ''}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Multi-Color Highlighter Picker */}
+        <div className="relative">
+          <button
+            type="button"
+            data-testid="toolbar-highlight"
+            title="Highlight Color (Ctrl+Shift+H)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              setToolbarSubmenu((m) =>
+                m === 'highlightColor' ? null : 'highlightColor',
+              )
+            }
+            className={`flex flex-col items-center justify-center rounded-md px-1.5 py-1 text-xs transition-colors ${
+              editor?.isActive('highlight')
+                ? 'bg-elevated text-prism-cyan'
+                : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+            }`}
+          >
+            <Highlighter size={13} strokeWidth={1.5} />
+            <span
+              className="mt-0.5 h-1 w-3.5 rounded-full"
+              style={{ backgroundColor: activeHighlightColor || '#FACC15' }}
+            />
+          </button>
+          {toolbarSubmenu === 'highlightColor' && (
+            <div
+              data-testid="toolbar-highlight-popover"
+              onMouseDown={(e) => e.preventDefault()}
+              className="absolute left-0 top-full z-40 mt-1 flex items-center gap-1.5 rounded-xl border border-strong bg-surface p-2 shadow-xl"
+            >
+              {HIGHLIGHT_COLOR_PALETTE.map((h) => (
+                <button
+                  key={h.label}
+                  type="button"
+                  data-testid={`toolbar-highlight-${h.label.toLowerCase()}`}
+                  title={`Highlight ${h.label}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    editor?.chain().focus().setHighlight({ color: h.value }).run();
+                    setToolbarSubmenu(null);
+                  }}
+                  style={{ backgroundColor: h.swatch }}
+                  className="h-5 w-5 rounded-full border border-strong transition-transform hover:scale-110"
+                />
+              ))}
+              <button
+                type="button"
+                data-testid="toolbar-highlight-clear"
+                title="Clear Highlight"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  editor?.chain().focus().unsetHighlight().run();
+                  setToolbarSubmenu(null);
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded-full border border-strong text-[10px] text-ink-muted hover:text-ink"
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Font Size Selector */}
+        <div className="relative">
+          <button
+            type="button"
+            data-testid="toolbar-font-size"
+            title="Font Size"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              setToolbarSubmenu((m) => (m === 'fontSize' ? null : 'fontSize'))
+            }
+            className="rounded-md px-1.5 py-1 text-[11px] font-medium text-ink-secondary hover:bg-elevated hover:text-ink transition-colors"
+          >
+            {activeFontSize ? activeFontSize.replace('px', '') : 'Size'}
+          </button>
+          {toolbarSubmenu === 'fontSize' && (
+            <div
+              onMouseDown={(e) => e.preventDefault()}
+              className="absolute left-0 top-full z-40 mt-1 flex flex-col gap-0.5 rounded-xl border border-strong bg-surface p-1 shadow-xl"
+            >
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  editor?.chain().focus().unsetFontSize().run();
+                  setToolbarSubmenu(null);
+                }}
+                className="rounded-md px-2 py-1 text-left text-[11px] text-ink-secondary hover:bg-elevated hover:text-ink"
+              >
+                Default
+              </button>
+              {FONT_SIZE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    editor?.chain().focus().setFontSize(opt.value).run();
+                    setToolbarSubmenu(null);
+                  }}
+                  className={`rounded-md px-2 py-1 text-left text-[11px] hover:bg-elevated ${
+                    activeFontSize === opt.value
+                      ? 'font-semibold text-prism-cyan'
+                      : 'text-ink'
+                  }`}
+                >
+                  {opt.label}px
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Alignment & Clear Formatting */}
         <button
           type="button"
-          data-testid="toolbar-highlight"
-          title="Highlight (Ctrl+Shift+H)"
+          data-testid="toolbar-align-left"
+          title="Align Left"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => editor?.chain().focus().toggleHighlight().run()}
-          className={`rounded-md p-1.5 text-xs transition-colors ${
-            editor?.isActive('highlight')
-              ? 'bg-elevated text-prism-cyan'
-              : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-          }`}
+          onClick={() => editor?.chain().focus().setTextAlign('left').run()}
+          className="rounded-md p-1.5 text-xs text-ink-secondary hover:bg-elevated hover:text-ink transition-colors"
         >
-          <Highlighter size={15} strokeWidth={1.5} />
+          <AlignLeft size={14} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          data-testid="toolbar-align-center"
+          title="Align Center"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor?.chain().focus().setTextAlign('center').run()}
+          className="rounded-md p-1.5 text-xs text-ink-secondary hover:bg-elevated hover:text-ink transition-colors"
+        >
+          <AlignCenter size={14} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          data-testid="toolbar-align-right"
+          title="Align Right"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor?.chain().focus().setTextAlign('right').run()}
+          className="rounded-md p-1.5 text-xs text-ink-secondary hover:bg-elevated hover:text-ink transition-colors"
+        >
+          <AlignRight size={14} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          data-testid="toolbar-clear-format"
+          title="Clear Formatting"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            editor?.chain().focus().unsetAllMarks().unsetTextAlign().run()
+          }
+          className="rounded-md p-1.5 text-xs text-ink-secondary hover:bg-elevated hover:text-ink transition-colors"
+        >
+          <RemoveFormatting size={14} strokeWidth={1.5} />
         </button>
 
         <span className="mx-1 h-4 w-px bg-border-subtle" />
@@ -566,150 +792,12 @@ export function TipTapEditor({
         </div>
       )}
 
-      {/* Selection Bubble Menu — wrapped in a stable div and never conditionally
-          unmounted on toolbar toggle so Tippy's DOM reparenting cannot trigger
-          React's removeChild NotFoundError when switching panels */}
-      <div className="contents">
-        {editor && (
-          <BubbleMenu
-            editor={editor}
-            tippyOptions={{ duration: 120, appendTo: () => document.body }}
-            shouldShow={({ editor: ed, state }) =>
-              !ed.isDestroyed &&
-              (!compactRef.current || showToolbarRef.current) &&
-              !state.selection.empty &&
-              !ed.isActive('codeBlock') &&
-              !ed.isActive('image')
-            }
-          >
-            <div
-              data-testid="editor-bubble-menu"
-              onMouseDown={(e) => e.preventDefault()}
-              className="flex items-center gap-0.5 rounded-xl border border-strong bg-surface p-1 shadow-prism"
-            >
-              <button
-                type="button"
-                data-testid="bubble-bold"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleBold().run()}
-                className={`rounded-md p-1.5 text-xs ${
-                  editor.isActive('bold')
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-                }`}
-                title="Bold (Ctrl+B)"
-              >
-                <Bold size={13} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                data-testid="bubble-italic"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleItalic().run()}
-                className={`rounded-md p-1.5 text-xs ${
-                  editor.isActive('italic')
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-                }`}
-                title="Italic (Ctrl+I)"
-              >
-                <Italic size={13} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                data-testid="bubble-underline"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleUnderline().run()}
-                className={`rounded-md p-1.5 text-xs ${
-                  editor.isActive('underline')
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-                }`}
-                title="Underline (Ctrl+U)"
-              >
-                <Underline size={13} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                data-testid="bubble-strike"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleStrike().run()}
-                className={`rounded-md p-1.5 text-xs ${
-                  editor.isActive('strike')
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-                }`}
-                title="Strikethrough"
-              >
-                <Strikethrough size={13} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                data-testid="bubble-highlight"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleHighlight().run()}
-                className={`rounded-md p-1.5 text-xs ${
-                  editor.isActive('highlight')
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-                }`}
-                title="Highlight (Ctrl+Shift+H)"
-              >
-                <Highlighter size={13} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                data-testid="bubble-code"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleCode().run()}
-                className={`rounded-md p-1.5 text-xs ${
-                  editor.isActive('code')
-                    ? 'bg-elevated text-prism-cyan'
-                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
-                }`}
-                title="Inline Code"
-              >
-                <Code size={13} strokeWidth={1.5} />
-              </button>
-
-              <span className="mx-1 h-4 w-px bg-border-subtle" />
-
-              <button
-                type="button"
-                data-testid="inline-ai-rewrite"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void handleInlineAi('rewrite', getSelectedText())}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
-              >
-                <Wand2 size={12} strokeWidth={1.5} className="text-prism-cyan" />
-                <span>Rewrite</span>
-              </button>
-              <button
-                type="button"
-                data-testid="inline-ai-summarize"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void handleInlineAi('summarize', getSelectedText())}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
-              >
-                <Sparkles size={12} strokeWidth={1.5} className="text-prism-cyan" />
-                <span>Summarize</span>
-              </button>
-              <button
-                type="button"
-                data-testid="inline-ai-extract-todos"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() =>
-                  void handleInlineAi('extract_todos', getSelectedText())
-                }
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
-              >
-                <ListChecks size={12} strokeWidth={1.5} className="text-prism-cyan" />
-                <span>Extract To-Dos</span>
-              </button>
-            </div>
-          </BubbleMenu>
-        )}
-      </div>
+      {/* Portal-based OneNote Selection Mini-Toolbar (AFloatieWnd) */}
+      <SelectionFloatie
+        editor={editor}
+        enabled={!compact || showToolbar}
+        onInlineAi={(action, text) => void handleInlineAi(action, text)}
+      />
 
       {/* Editor Surface */}
       <div

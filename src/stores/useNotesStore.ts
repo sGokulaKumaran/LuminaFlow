@@ -175,6 +175,7 @@ export interface NotesStore extends NotesStateSnapshot {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let navigationSeq = 0;
 
 function clearSaveTimer(): void {
   if (saveTimer !== null) {
@@ -401,7 +402,9 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
   },
 
   selectSection: async (sectionId, notebookId) => {
+    const seq = ++navigationSeq;
     await get().flushPendingSave();
+    if (seq !== navigationSeq) return;
     const targetNbId = notebookId ?? get().activeNotebookId;
     set((state) => ({
       activeNotebookId: targetNbId,
@@ -413,11 +416,13 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     }));
     try {
       const pages = await listPages(sectionId);
+      if (seq !== navigationSeq) return;
       let activePage: PageDetailDto | null = null;
       let activePageId: string | null = null;
       if (pages.length > 0) {
         activePageId = pages[0].id;
         activePage = await getPage(activePageId);
+        if (seq !== navigationSeq) return;
       }
       set((state) => ({
         pagesBySection: { ...state.pagesBySection, [sectionId]: pages },
@@ -425,6 +430,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         activePage,
       }));
     } catch (err) {
+      if (seq !== navigationSeq) return;
       set({ error: getErrorMessage(err) });
     }
   },
@@ -433,7 +439,9 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     if (get().activePageId === pageId && get().activePage?.id === pageId) {
       return;
     }
+    const seq = ++navigationSeq;
     await get().flushPendingSave();
+    if (seq !== navigationSeq) return;
     set({ error: null });
     try {
       const targetNotebookId = context?.notebookId;
@@ -441,6 +449,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
 
       if (targetNotebookId && targetNotebookId !== get().activeNotebookId) {
         const sections = await listSections(targetNotebookId);
+        if (seq !== navigationSeq) return;
         set((state) => ({
           activeNotebookId: targetNotebookId,
           sectionsByNotebook: {
@@ -451,11 +460,13 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
       }
 
       const detail = await getPage(pageId);
+      if (seq !== navigationSeq) return;
       const effectiveSectionId = targetSectionId ?? detail.section_id;
 
       let pages = get().pagesBySection[effectiveSectionId];
       if (!pages || effectiveSectionId !== get().activeSectionId) {
         pages = await listPages(effectiveSectionId);
+        if (seq !== navigationSeq) return;
       }
 
       set((state) => ({
@@ -474,6 +485,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         saveStatus: 'idle',
       }));
     } catch (err) {
+      if (seq !== navigationSeq) return;
       set({ error: getErrorMessage(err) });
     }
   },

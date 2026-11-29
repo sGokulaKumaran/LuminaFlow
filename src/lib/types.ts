@@ -211,12 +211,16 @@ export interface CanvasShape {
   color: string;
 }
 
+export type InkToolKind = 'pen' | 'pencil' | 'highlighter';
+
 export interface CanvasStroke {
   id: string;
   points: Array<{ x: number; y: number }>;
   color: string;
   width: number;
   isHighlighter?: boolean;
+  toolKind?: InkToolKind;
+  opacity?: number;
 }
 
 export interface OneNoteCanvasDoc {

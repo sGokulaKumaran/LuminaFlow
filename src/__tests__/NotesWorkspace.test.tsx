@@ -292,4 +292,167 @@ describe('NotesWorkspace & ExportModal integration', () => {
     toolbarBold.dispatchEvent(mousedownEvent);
     expect(mousedownEvent.defaultPrevented).toBe(true);
   });
+
+  it('supports OneNote Ink Toolbox drawing, continuous drag-erasing, Lasso Select, and Text/Highlight color palettes', async () => {
+    render(<App />);
+    const canvas = await screen.findByTestId('freestyle-canvas');
+
+    // Text Color and Multi-Color Highlighter popovers open with palettes
+    fireEvent.click(screen.getByTestId('toolbar-text-color'));
+    expect(screen.getByTestId('toolbar-text-color-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('toolbar-text-color-red')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('toolbar-text-color-red'));
+
+    fireEvent.click(screen.getByTestId('toolbar-highlight'));
+    expect(screen.getByTestId('toolbar-highlight-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('toolbar-highlight-cyan')).toBeInTheDocument();
+    expect(screen.getByTestId('toolbar-highlight-pink')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('toolbar-highlight-cyan'));
+
+    // Select Cyan Pen preset and draw a smooth ink stroke on the overlay
+    fireEvent.click(screen.getByTestId('ink-preset-pen-cyan'));
+    const overlay = screen.getByTestId('canvas-ink-overlay');
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 60, clientY: 60 });
+    fireEvent.mouseMove(canvas, { clientX: 120, clientY: 60 });
+    fireEvent.mouseMove(canvas, { clientX: 180, clientY: 60 });
+    fireEvent.mouseUp(canvas);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^ink-stroke-/)).toHaveLength(1);
+    });
+
+    // Switch to Eraser (Stroke mode) and drag across the stroke to erase continuously
+    fireEvent.click(screen.getByTestId('canvas-tool-eraser'));
+    expect(screen.getByTestId('eraser-options-bar')).toBeInTheDocument();
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 120, clientY: 40 });
+    fireEvent.mouseMove(canvas, { clientX: 120, clientY: 60 });
+    fireEvent.mouseMove(canvas, { clientX: 120, clientY: 80 });
+    fireEvent.mouseUp(canvas);
+
+    await waitFor(() => {
+      expect(screen.queryAllByTestId(/^ink-stroke-/)).toHaveLength(0);
+    });
+
+    // Undo restores the erased stroke
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^ink-stroke-/)).toHaveLength(1);
+    });
+
+    // Lasso Select circles the stroke and deletes it via the floating bar
+    fireEvent.click(screen.getByTestId('canvas-tool-lasso'));
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 20, clientY: 20 });
+    fireEvent.mouseMove(canvas, { clientX: 220, clientY: 20 });
+    fireEvent.mouseMove(canvas, { clientX: 220, clientY: 120 });
+    fireEvent.mouseMove(canvas, { clientX: 20, clientY: 120 });
+    fireEvent.mouseUp(canvas);
+
+    expect(await screen.findByTestId('lasso-action-bar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('lasso-delete-btn'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId(/^ink-stroke-/)).toHaveLength(0);
+    });
+  });
+
+  it('keeps page editor content strictly isolated when switching between pages', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId('freestyle-canvas');
+    await waitFor(() => {
+      expect(useNotesStore.getState().activeSectionId).not.toBeNull();
+    });
+
+    const sectionId = useNotesStore.getState().activeSectionId!;
+    const pageA = await useNotesStore
+      .getState()
+      .createPage(sectionId, null, 'Alpha Page');
+    expect(pageA).not.toBeNull();
+    useNotesStore.getState().schedulePageSave(pageA!.id, {
+      content_json: JSON.stringify({
+        type: 'onenote_canvas',
+        containers: [
+          {
+            id: 'c-default',
+            x: 24,
+            y: 24,
+            width: 560,
+            content: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'ALPHA_UNIQUE_BODY' }],
+                },
+              ],
+            },
+          },
+        ],
+        shapes: [],
+        strokes: [],
+      }),
+      plain_text: 'ALPHA_UNIQUE_BODY',
+    });
+    await useNotesStore.getState().flushPendingSave();
+
+    const pageB = await useNotesStore
+      .getState()
+      .createPage(sectionId, null, 'Beta Page');
+    expect(pageB).not.toBeNull();
+    useNotesStore.getState().schedulePageSave(pageB!.id, {
+      content_json: JSON.stringify({
+        type: 'onenote_canvas',
+        containers: [
+          {
+            id: 'c-default',
+            x: 24,
+            y: 24,
+            width: 560,
+            content: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'BETA_UNIQUE_BODY' }],
+                },
+              ],
+            },
+          },
+        ],
+        shapes: [],
+        strokes: [],
+      }),
+      plain_text: 'BETA_UNIQUE_BODY',
+    });
+    await useNotesStore.getState().flushPendingSave();
+
+    // Switch to Alpha Page and verify Alpha content is rendered
+    await user.click(screen.getByText('Alpha Page'));
+    await waitFor(() => {
+      expect(screen.getByTestId('tiptap-editor')).toHaveTextContent(
+        'ALPHA_UNIQUE_BODY',
+      );
+      expect(screen.getByTestId('tiptap-editor')).not.toHaveTextContent(
+        'BETA_UNIQUE_BODY',
+      );
+    });
+
+    // Switch to Beta Page and verify Beta content is rendered (never stale Alpha content)
+    await user.click(screen.getByText('Beta Page'));
+    await waitFor(() => {
+      expect(screen.getByTestId('tiptap-editor')).toHaveTextContent(
+        'BETA_UNIQUE_BODY',
+      );
+      expect(screen.getByTestId('tiptap-editor')).not.toHaveTextContent(
+        'ALPHA_UNIQUE_BODY',
+      );
+    });
+
+    // Switch back to Alpha Page again
+    await user.click(screen.getByText('Alpha Page'));
+    await waitFor(() => {
+      expect(screen.getByTestId('tiptap-editor')).toHaveTextContent(
+        'ALPHA_UNIQUE_BODY',
+      );
+    });
+  });
 });

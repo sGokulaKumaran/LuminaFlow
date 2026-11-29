@@ -15,13 +15,16 @@ import {
   Eraser,
   GripHorizontal,
   Highlighter,
+  Lasso,
   Link2,
   Minus,
   MousePointer,
+  Pencil,
   PenTool,
   Plus,
   Redo2,
   Square,
+  Trash2,
   Triangle,
   Undo2,
   X,
@@ -33,16 +36,73 @@ import type {
   CanvasShape,
   CanvasShapeKind,
   CanvasStroke,
+  InkToolKind,
   InlineAiAction,
   InlineAiResultDto,
   OneNoteCanvasDoc,
   PaperStyle,
 } from '../../lib/types';
 import { useNotesStore, type InlineAiNotice } from '../../stores/useNotesStore';
+import {
+  eraseStrokeByCircle,
+  getStrokesBoundingBox,
+  pointsToSmoothSvgPath,
+  strokeIntersectsCircle,
+  strokeIntersectsLasso,
+  type Point2D,
+} from './inkUtils';
 import { TipTapEditor } from './TipTapEditor';
 
-type CanvasTool = 'type' | 'pen' | 'highlighter' | 'eraser' | CanvasShapeKind;
+type CanvasTool =
+  | 'type'
+  | 'lasso'
+  | 'pen'
+  | 'pencil'
+  | 'highlighter'
+  | 'eraser'
+  | CanvasShapeKind;
 type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+type EraserMode = 'stroke' | 'point';
+type EraserSize = 'small' | 'medium' | 'large';
+
+interface InkPreset {
+  id: string;
+  label: string;
+  kind: InkToolKind;
+  color: string;
+  width: number;
+  opacity: number;
+}
+
+const ERASER_RADII: Record<EraserSize, number> = {
+  small: 8,
+  medium: 16,
+  large: 28,
+};
+
+const DEFAULT_INK_PRESETS: InkPreset[] = [
+  { id: 'pen-cyan', label: 'Cyan Pen', kind: 'pen', color: '#22D3EE', width: 2.5, opacity: 1 },
+  { id: 'pen-indigo', label: 'Indigo Pen', kind: 'pen', color: '#4F46E5', width: 2.5, opacity: 1 },
+  { id: 'pen-red', label: 'Red Pen', kind: 'pen', color: '#EF4444', width: 2.5, opacity: 1 },
+  { id: 'pen-ink', label: 'Ink Pen', kind: 'pen', color: '#F8FAFC', width: 2.5, opacity: 1 },
+  { id: 'pencil-amber', label: 'Pencil', kind: 'pencil', color: '#F59E0B', width: 3, opacity: 0.82 },
+  { id: 'hl-yellow', label: 'Yellow Highlighter', kind: 'highlighter', color: '#FACC15', width: 18, opacity: 0.38 },
+  { id: 'hl-green', label: 'Green Highlighter', kind: 'highlighter', color: '#4ADE80', width: 18, opacity: 0.36 },
+  { id: 'hl-pink', label: 'Pink Highlighter', kind: 'highlighter', color: '#F472B6', width: 18, opacity: 0.36 },
+];
+
+const INK_COLOR_SWATCHES = [
+  '#22D3EE',
+  '#4F46E5',
+  '#10B981',
+  '#FACC15',
+  '#F97316',
+  '#EF4444',
+  '#F472B6',
+  '#A855F7',
+  '#F8FAFC',
+  '#0F172A',
+];
 
 // OneNote Outline layout bounds (mirrors Jot::PropertySpace_Jot11 layout limits)
 const MIN_CONTAINER_WIDTH = 180;
@@ -284,7 +344,7 @@ class CanvasErrorBoundary extends Component<
 export function FreestyleCanvas(props: FreestyleCanvasProps) {
   return (
     <CanvasErrorBoundary resetKey={props.pageId}>
-      <FreestyleCanvasInner {...props} />
+      <FreestyleCanvasInner key={props.pageId} {...props} />
     </CanvasErrorBoundary>
   );
 }
@@ -303,6 +363,14 @@ function FreestyleCanvasInner({
   const [tool, setTool] = useState<CanvasTool>('type');
   const [activeColor, setActiveColor] = useState('#22D3EE');
   const [strokeWidth, setStrokeWidth] = useState<number>(2.5);
+  const [inkPresets, setInkPresets] = useState<InkPreset[]>(DEFAULT_INK_PRESETS);
+  const [activePresetId, setActivePresetId] = useState<string>('pen-cyan');
+  const [customizePresetId, setCustomizePresetId] = useState<string | null>(null);
+  const [eraserMode, setEraserMode] = useState<EraserMode>('stroke');
+  const [eraserSize, setEraserSize] = useState<EraserSize>('medium');
+  const [eraserCursor, setEraserCursor] = useState<Point2D | null>(null);
+  const [lassoPoints, setLassoPoints] = useState<Point2D[] | null>(null);
+  const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
   const [zoom, setZoom] = useState<number>(1);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
@@ -321,6 +389,13 @@ function FreestyleCanvasInner({
     canvasX: number;
     canvasY: number;
   } | null>(null);
+
+  const isErasingRef = useRef(false);
+  const eraserBeforeDocRef = useRef<OneNoteCanvasDoc | null>(null);
+
+  const activePreset =
+    inkPresets.find((p) => p.id === activePresetId) ?? inkPresets[0];
+  const isDrawingOrInkMode = tool !== 'type';
 
   const pagesBySection = useNotesStore((s) => s.pagesBySection);
   const activeSectionId = useNotesStore((s) => s.activeSectionId);
@@ -481,9 +556,9 @@ function FreestyleCanvasInner({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndo, handleRedo]);
 
-  // Delete selected shape with Delete / Backspace
+  // Delete selected shape or lassoed ink strokes with Delete / Backspace
   useEffect(() => {
-    if (!selectedShapeId) return;
+    if (!selectedShapeId && selectedStrokeIds.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const target = e.target as HTMLElement | null;
@@ -498,16 +573,25 @@ function FreestyleCanvasInner({
         }
         e.preventDefault();
         const prev = docRef.current;
-        emitChange({
-          ...prev,
-          shapes: prev.shapes.filter((s) => s.id !== selectedShapeId),
-        });
-        setSelectedShapeId(null);
+        if (selectedShapeId) {
+          emitChange({
+            ...prev,
+            shapes: prev.shapes.filter((s) => s.id !== selectedShapeId),
+          });
+          setSelectedShapeId(null);
+        } else if (selectedStrokeIds.length > 0) {
+          const selectedSet = new Set(selectedStrokeIds);
+          emitChange({
+            ...prev,
+            strokes: prev.strokes.filter((st) => !selectedSet.has(st.id)),
+          });
+          setSelectedStrokeIds([]);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedShapeId, emitChange]);
+  }, [selectedShapeId, selectedStrokeIds, emitChange]);
 
   // Close canvas right-click menu on outside click
   useEffect(() => {
@@ -604,6 +688,7 @@ function FreestyleCanvasInner({
           };
           emitChange(mergedDoc, { beforeDoc });
           setActiveContainerId(target.id);
+          setHistorySyncVersion((v) => v + 1);
           return;
         }
       }
@@ -784,32 +869,127 @@ function FreestyleCanvasInner({
     });
   };
 
+  const applyEraseAt = (x: number, y: number) => {
+    const radius = ERASER_RADII[eraserSize];
+    setDoc((prev) => {
+      let changed = false;
+      let nextStrokes: CanvasStroke[];
+      if (eraserMode === 'stroke') {
+        nextStrokes = prev.strokes.filter((st) => {
+          const hit = strokeIntersectsCircle(st, x, y, radius);
+          if (hit) changed = true;
+          return !hit;
+        });
+      } else {
+        nextStrokes = [];
+        for (const st of prev.strokes) {
+          const split = eraseStrokeByCircle(st, x, y, radius);
+          if (split.length !== 1 || split[0] !== st) {
+            changed = true;
+          }
+          nextStrokes.push(...split);
+        }
+      }
+      if (!changed) return prev;
+      return { ...prev, strokes: nextStrokes };
+    });
+  };
+
+  const startSelectedStrokesDrag = (e: ReactMouseEvent<SVGElement>) => {
+    if (e.button !== 0 || selectedStrokeIds.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const beforeDoc = docRef.current;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const selectedSet = new Set(selectedStrokeIds);
+    const origStrokes = new Map(
+      beforeDoc.strokes
+        .filter((st) => selectedSet.has(st.id))
+        .map((st) => [st.id, st.points.map((p) => ({ ...p }))]),
+    );
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = Math.round((ev.clientX - startX) / zoom);
+      const dy = Math.round((ev.clientY - startY) / zoom);
+      setDoc((prev) => ({
+        ...prev,
+        strokes: prev.strokes.map((st) => {
+          const origPts = origStrokes.get(st.id);
+          if (!origPts) return st;
+          return {
+            ...st,
+            points: origPts.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+          };
+        }),
+      }));
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      emitChange(docRef.current, { beforeDoc });
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const handleCanvasMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
     // Only left-click interacts with canvas; right-click opens context menu
     if (e.button !== 0) return;
-    if (
-      e.target !== canvasRef.current &&
-      !(e.target as HTMLElement).dataset.canvasSurface
-    ) {
-      return;
-    }
-    setSelectedShapeId(null);
+    setCustomizePresetId(null);
     setCanvasMenu(null);
-    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+
+    const isSurfaceTarget =
+      e.target === canvasRef.current ||
+      Boolean((e.target as HTMLElement).dataset.canvasSurface);
 
     if (tool === 'type') {
+      if (!isSurfaceTarget) return;
+      setSelectedShapeId(null);
+      setSelectedStrokeIds([]);
+      const { x, y } = getCanvasCoords(e.clientX, e.clientY);
       createContainerAt(x, y, e.altKey);
       return;
     }
 
-    if (tool === 'pen' || tool === 'highlighter') {
+    // In Draw / Eraser / Lasso / Shape modes, interact anywhere over the canvas surface or ink overlay
+    if (!isSurfaceTarget) return;
+    e.preventDefault();
+    setSelectedShapeId(null);
+    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+
+    if (tool === 'eraser') {
+      setSelectedStrokeIds([]);
+      isErasingRef.current = true;
+      eraserBeforeDocRef.current = docRef.current;
+      setEraserCursor({ x, y });
+      applyEraseAt(x, y);
+      return;
+    }
+
+    if (tool === 'lasso') {
+      setSelectedStrokeIds([]);
+      setLassoPoints([{ x, y }]);
+      return;
+    }
+
+    if (tool === 'pen' || tool === 'pencil' || tool === 'highlighter') {
+      setSelectedStrokeIds([]);
       const isHighlighter = tool === 'highlighter';
       setDrawingStroke({
         id: `st-${Date.now()}`,
         points: [{ x, y }],
         color: activeColor,
-        width: isHighlighter ? Math.max(12, strokeWidth * 3) : strokeWidth,
+        width: strokeWidth,
         isHighlighter,
+        toolKind: tool,
+        opacity: isHighlighter
+          ? activePreset.opacity
+          : tool === 'pencil'
+            ? 0.82
+            : 1,
       });
       return;
     }
@@ -821,6 +1001,7 @@ function FreestyleCanvasInner({
       tool === 'line' ||
       tool === 'arrow'
     ) {
+      setSelectedStrokeIds([]);
       setDrawingShape({
         id: `sh-${Date.now()}`,
         kind: tool,
@@ -834,9 +1015,20 @@ function FreestyleCanvasInner({
   };
 
   const handleCanvasMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (!drawingStroke && !drawingShape) return;
+    if (tool === 'eraser') {
+      const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+      setEraserCursor({ x, y });
+      if (isErasingRef.current) {
+        applyEraseAt(x, y);
+      }
+      return;
+    }
+
+    if (!drawingStroke && !drawingShape && !lassoPoints) return;
     const { x, y } = getCanvasCoords(e.clientX, e.clientY);
-    if (drawingStroke) {
+    if (lassoPoints) {
+      setLassoPoints((prev) => (prev ? [...prev, { x, y }] : null));
+    } else if (drawingStroke) {
       setDrawingStroke((prev) =>
         prev ? { ...prev, points: [...prev.points, { x, y }] } : null,
       );
@@ -854,11 +1046,27 @@ function FreestyleCanvasInner({
   };
 
   const handleCanvasMouseUp = () => {
+    if (isErasingRef.current) {
+      isErasingRef.current = false;
+      if (eraserBeforeDocRef.current) {
+        emitChange(docRef.current, { beforeDoc: eraserBeforeDocRef.current });
+        eraserBeforeDocRef.current = null;
+      }
+    }
+    if (lassoPoints) {
+      if (lassoPoints.length >= 3) {
+        const hitIds = docRef.current.strokes
+          .filter((st) => strokeIntersectsLasso(st, lassoPoints))
+          .map((st) => st.id);
+        setSelectedStrokeIds(hitIds);
+      }
+      setLassoPoints(null);
+    }
     if (drawingStroke) {
-      if (drawingStroke.points.length > 1) {
+      if (drawingStroke.points.length >= 1) {
         emitChange({
-          ...doc,
-          strokes: [...doc.strokes, drawingStroke],
+          ...docRef.current,
+          strokes: [...docRef.current.strokes, drawingStroke],
         });
       }
       setDrawingStroke(null);
@@ -882,8 +1090,8 @@ function FreestyleCanvasInner({
           height: Math.abs(drawingShape.height),
         };
         emitChange({
-          ...doc,
-          shapes: [...doc.shapes, normalized],
+          ...docRef.current,
+          shapes: [...docRef.current.shapes, normalized],
         });
       }
       setDrawingShape(null);
@@ -923,7 +1131,7 @@ function FreestyleCanvasInner({
           stroke={shape.color}
           strokeWidth={sw}
           strokeDasharray={selected ? '4 2' : undefined}
-          className={isPreview ? 'pointer-events-none' : 'cursor-move'}
+          className={isPreview ? 'pointer-events-none' : 'pointer-events-auto cursor-move'}
           onMouseDown={isPreview ? undefined : onShapeMouseDown}
         />
       );
@@ -940,7 +1148,7 @@ function FreestyleCanvasInner({
           stroke={shape.color}
           strokeWidth={sw}
           strokeDasharray={selected ? '4 2' : undefined}
-          className={isPreview ? 'pointer-events-none' : 'cursor-move'}
+          className={isPreview ? 'pointer-events-none' : 'pointer-events-auto cursor-move'}
           onMouseDown={isPreview ? undefined : onShapeMouseDown}
         />
       );
@@ -955,7 +1163,7 @@ function FreestyleCanvasInner({
           stroke={shape.color}
           strokeWidth={sw}
           strokeDasharray={selected ? '4 2' : undefined}
-          className={isPreview ? 'pointer-events-none' : 'cursor-move'}
+          className={isPreview ? 'pointer-events-none' : 'pointer-events-auto cursor-move'}
           onMouseDown={isPreview ? undefined : onShapeMouseDown}
         />
       );
@@ -973,7 +1181,7 @@ function FreestyleCanvasInner({
           markerEnd={
             shape.kind === 'arrow' ? 'url(#onenote-arrowhead)' : undefined
           }
-          className={isPreview ? 'pointer-events-none' : 'cursor-move'}
+          className={isPreview ? 'pointer-events-none' : 'pointer-events-auto cursor-move'}
           onMouseDown={isPreview ? undefined : onShapeMouseDown}
         />
       );
@@ -1014,17 +1222,224 @@ function FreestyleCanvasInner({
 
           <span className="mx-1 h-4 w-px bg-border-subtle" />
 
+          {/* Mode: Type, Lasso Select, Eraser */}
+          <button
+            type="button"
+            title="Type / Select"
+            data-testid="canvas-tool-type"
+            onClick={() => {
+              setTool('type');
+              setCustomizePresetId(null);
+              setEraserCursor(null);
+            }}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 transition-colors ${
+              tool === 'type'
+                ? 'bg-prism-indigo text-white'
+                : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+            }`}
+          >
+            <MousePointer size={13} strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            title="Lasso Select Ink"
+            data-testid="canvas-tool-lasso"
+            onClick={() => {
+              setTool('lasso');
+              setCustomizePresetId(null);
+              setEraserCursor(null);
+            }}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 transition-colors ${
+              tool === 'lasso'
+                ? 'bg-prism-indigo text-white'
+                : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+            }`}
+          >
+            <Lasso size={13} strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            title="Eraser (Drag to erase)"
+            data-testid="canvas-tool-eraser"
+            onClick={() => {
+              setTool('eraser');
+              setCustomizePresetId(null);
+            }}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 transition-colors ${
+              tool === 'eraser'
+                ? 'bg-prism-indigo text-white'
+                : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+            }`}
+          >
+            <Eraser size={13} strokeWidth={1.5} />
+          </button>
+
+          {tool === 'eraser' && (
+            <div
+              data-testid="eraser-options-bar"
+              className="ml-1 inline-flex items-center gap-1 rounded-lg border border-subtle bg-canvas px-1.5 py-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                data-testid="eraser-mode-stroke"
+                onClick={() => setEraserMode('stroke')}
+                className={`rounded px-1.5 py-0.5 ${
+                  eraserMode === 'stroke'
+                    ? 'bg-prism-indigo text-white'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Stroke
+              </button>
+              <button
+                type="button"
+                data-testid="eraser-mode-point"
+                onClick={() => setEraserMode('point')}
+                className={`rounded px-1.5 py-0.5 ${
+                  eraserMode === 'point'
+                    ? 'bg-prism-indigo text-white'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Point
+              </button>
+              <span className="mx-0.5 h-3 w-px bg-border-subtle" />
+              {(['small', 'medium', 'large'] as const).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  data-testid={`eraser-size-${sz}`}
+                  onClick={() => setEraserSize(sz)}
+                  className={`rounded px-1 py-0.5 uppercase ${
+                    eraserSize === sz
+                      ? 'bg-elevated font-semibold text-prism-cyan'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {sz[0]}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <span className="mx-1 h-4 w-px bg-border-subtle" />
+
+          {/* OneNote Customizable Ink Toolbox Presets (Pens, Pencil, Highlighters) */}
+          <div className="flex items-center gap-1" data-testid="ink-toolbox">
+            {inkPresets.map((preset) => {
+              const isSelected =
+                (tool === 'pen' || tool === 'pencil' || tool === 'highlighter') &&
+                activePresetId === preset.id;
+              const PresetIcon =
+                preset.kind === 'highlighter'
+                  ? Highlighter
+                  : preset.kind === 'pencil'
+                    ? Pencil
+                    : PenTool;
+              return (
+                <div key={preset.id} className="relative">
+                  <button
+                    type="button"
+                    data-testid={`ink-preset-${preset.id}`}
+                    title={`${preset.label} (${preset.width}px) — click again to customize`}
+                    onClick={() => {
+                      if (isSelected) {
+                        setCustomizePresetId((cur) =>
+                          cur === preset.id ? null : preset.id,
+                        );
+                      } else {
+                        setActivePresetId(preset.id);
+                        setTool(preset.kind);
+                        setActiveColor(preset.color);
+                        setStrokeWidth(preset.width);
+                        setCustomizePresetId(null);
+                        setEraserCursor(null);
+                      }
+                    }}
+                    className={`flex flex-col items-center justify-center rounded-lg px-1.5 py-1 transition-colors ${
+                      isSelected
+                        ? 'bg-elevated ring-1 ring-prism-cyan text-ink'
+                        : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                    }`}
+                  >
+                    <PresetIcon size={13} strokeWidth={1.6} />
+                    <span
+                      className="mt-0.5 h-1 w-3.5 rounded-full"
+                      style={{
+                        backgroundColor: preset.color,
+                        opacity: preset.kind === 'highlighter' ? 0.75 : 1,
+                      }}
+                    />
+                  </button>
+
+                  {customizePresetId === preset.id && (
+                    <div
+                      data-testid={`ink-preset-popover-${preset.id}`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      className="absolute left-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-strong bg-surface p-2.5 shadow-2xl space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-ink">
+                        <span>{preset.label}</span>
+                        <span className="text-ink-muted">{preset.width}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={preset.kind === 'highlighter' ? 10 : 1}
+                        max={preset.kind === 'highlighter' ? 36 : 14}
+                        step={0.5}
+                        value={preset.width}
+                        onChange={(e) => {
+                          const w = Number(e.target.value);
+                          setStrokeWidth(w);
+                          setInkPresets((prev) =>
+                            prev.map((p) =>
+                              p.id === preset.id ? { ...p, width: w } : p,
+                            ),
+                          );
+                        }}
+                        className="w-full accent-prism-cyan"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {INK_COLOR_SWATCHES.map((swatch) => (
+                          <button
+                            key={swatch}
+                            type="button"
+                            onClick={() => {
+                              setActiveColor(swatch);
+                              setInkPresets((prev) =>
+                                prev.map((p) =>
+                                  p.id === preset.id
+                                    ? { ...p, color: swatch }
+                                    : p,
+                                ),
+                              );
+                            }}
+                            style={{ backgroundColor: swatch }}
+                            className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 ${
+                              preset.color === swatch
+                                ? 'border-white ring-2 ring-prism-cyan'
+                                : 'border-strong'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <span className="mx-1 h-4 w-px bg-border-subtle" />
+
+          {/* Shapes */}
           {(
             [
-              { id: 'type', label: 'Type / Select', icon: MousePointer },
-              { id: 'pen', label: 'Pen', icon: PenTool },
-              { id: 'highlighter', label: 'Highlighter', icon: Highlighter },
               { id: 'rect', label: 'Rectangle', icon: Square },
               { id: 'circle', label: 'Circle', icon: Circle },
               { id: 'triangle', label: 'Triangle', icon: Triangle },
               { id: 'line', label: 'Line', icon: Minus },
               { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
-              { id: 'eraser', label: 'Eraser', icon: Eraser },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -1035,7 +1450,11 @@ function FreestyleCanvasInner({
                 type="button"
                 title={item.label}
                 data-testid={`canvas-tool-${item.id}`}
-                onClick={() => setTool(item.id)}
+                onClick={() => {
+                  setTool(item.id);
+                  setCustomizePresetId(null);
+                  setEraserCursor(null);
+                }}
                 className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 transition-colors ${
                   active
                     ? 'bg-prism-indigo text-white'
@@ -1055,7 +1474,20 @@ function FreestyleCanvasInner({
                 key={color}
                 type="button"
                 aria-label={`Canvas color ${color}`}
-                onClick={() => setActiveColor(color)}
+                onClick={() => {
+                  setActiveColor(color);
+                  if (
+                    tool === 'pen' ||
+                    tool === 'pencil' ||
+                    tool === 'highlighter'
+                  ) {
+                    setInkPresets((prev) =>
+                      prev.map((p) =>
+                        p.id === activePresetId ? { ...p, color } : p,
+                      ),
+                    );
+                  }
+                }}
                 className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
                   activeColor === color
                     ? 'border-white ring-1 ring-white/60'
@@ -1069,13 +1501,31 @@ function FreestyleCanvasInner({
           <select
             aria-label="Stroke width"
             value={strokeWidth}
-            onChange={(e) => setStrokeWidth(Number(e.target.value))}
+            onChange={(e) => {
+              const nextWidth = Number(e.target.value);
+              setStrokeWidth(nextWidth);
+              if (
+                tool === 'pen' ||
+                tool === 'pencil' ||
+                tool === 'highlighter'
+              ) {
+                setInkPresets((prev) =>
+                  prev.map((p) =>
+                    p.id === activePresetId ? { ...p, width: nextWidth } : p,
+                  ),
+                );
+              }
+            }}
             className="rounded-md border border-subtle bg-canvas px-1.5 py-0.5 text-[11px] text-ink"
           >
-            <option value={2}>2px</option>
+            <option value={1.5}>1.5px</option>
+            <option value={2.5}>2.5px</option>
+            <option value={3}>3px</option>
             <option value={4}>4px</option>
             <option value={8}>8px</option>
-            <option value={16}>16px</option>
+            <option value={14}>14px</option>
+            <option value={18}>18px</option>
+            <option value={24}>24px</option>
           </select>
 
           <select
@@ -1317,12 +1767,22 @@ function FreestyleCanvasInner({
         onMouseDown={handleCanvasMouseDown}
         onMouseMove={handleCanvasMouseMove}
         onMouseUp={handleCanvasMouseUp}
+        onMouseLeave={() => {
+          setEraserCursor(null);
+          if (isErasingRef.current) {
+            handleCanvasMouseUp();
+          }
+        }}
         style={{
           backgroundColor: doc.pageColor || undefined,
           ...getPaperStyleCss(doc.paperStyle),
         }}
         className={`relative flex-1 min-h-0 overflow-auto rounded-xl border border-subtle bg-canvas ${
-          tool === 'type' ? 'cursor-text' : 'cursor-crosshair'
+          tool === 'type'
+            ? 'cursor-text'
+            : tool === 'eraser'
+              ? 'cursor-none'
+              : 'cursor-crosshair'
         }`}
       >
         <div
@@ -1343,64 +1803,6 @@ function FreestyleCanvasInner({
           }}
           className="relative"
         >
-          {/* SVG Layer for Shapes & Freehand Ink */}
-          <svg
-            data-canvas-surface="true"
-            className="pointer-events-auto absolute inset-0 h-full w-full"
-          >
-            <defs>
-              <marker
-                id="onenote-arrowhead"
-                markerWidth="10"
-                markerHeight="7"
-                refX="9"
-                refY="3.5"
-                orient="auto"
-              >
-                <polygon points="0 0, 10 3.5, 0 7" fill="currentColor" />
-              </marker>
-            </defs>
-
-            {doc.shapes.map((s) => renderShape(s))}
-            {drawingShape && renderShape(drawingShape, true)}
-
-            {doc.strokes.map((st) => (
-              <polyline
-                key={st.id}
-                fill="none"
-                stroke={st.color}
-                strokeWidth={st.width}
-                strokeOpacity={st.isHighlighter ? 0.35 : 1}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={st.points.map((p) => `${p.x},${p.y}`).join(' ')}
-                className={tool === 'eraser' ? 'cursor-pointer' : ''}
-                onClick={(e) => {
-                  if (tool === 'eraser') {
-                    e.stopPropagation();
-                    emitChange({
-                      ...doc,
-                      strokes: doc.strokes.filter((x) => x.id !== st.id),
-                    });
-                  }
-                }}
-              />
-            ))}
-            {drawingStroke && (
-              <polyline
-                fill="none"
-                stroke={drawingStroke.color}
-                strokeWidth={drawingStroke.width}
-                strokeOpacity={drawingStroke.isHighlighter ? 0.35 : 1}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={drawingStroke.points
-                  .map((p) => `${p.x},${p.y}`)
-                  .join(' ')}
-              />
-            )}
-          </svg>
-
           {/* Invisible-until-hover/focus OneNote Note Containers */}
           {doc.containers.map((container) => {
             const isActive = activeContainerId === container.id;
@@ -1571,6 +1973,188 @@ function FreestyleCanvasInner({
               </div>
             );
           })}
+
+          {/* Interactive Ink & Shape Overlay (z-20: draws over text in ink/eraser/lasso
+              modes, pointer-events-none in Type mode so text remains editable underneath) */}
+          <svg
+            data-canvas-surface="true"
+            data-testid="canvas-ink-overlay"
+            className={`absolute inset-0 z-20 h-full w-full ${
+              isDrawingOrInkMode ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            <defs>
+              <marker
+                id="onenote-arrowhead"
+                markerWidth="10"
+                markerHeight="7"
+                refX="9"
+                refY="3.5"
+                orient="auto"
+              >
+                <polygon points="0 0, 10 3.5, 0 7" fill="currentColor" />
+              </marker>
+            </defs>
+
+            {doc.shapes.map((s) => renderShape(s))}
+            {drawingShape && renderShape(drawingShape, true)}
+
+            {doc.strokes.map((st) => {
+              const isSelected = selectedStrokeIds.includes(st.id);
+              const isHl = st.isHighlighter || st.toolKind === 'highlighter';
+              const strokeOpacity =
+                st.opacity ?? (isHl ? 0.38 : st.toolKind === 'pencil' ? 0.82 : 1);
+              return (
+                <path
+                  key={st.id}
+                  data-testid={`ink-stroke-${st.id}`}
+                  d={pointsToSmoothSvgPath(st.points)}
+                  fill="none"
+                  stroke={st.color}
+                  strokeWidth={st.width}
+                  strokeOpacity={strokeOpacity}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={
+                    isSelected
+                      ? { filter: 'drop-shadow(0 0 3px rgba(34,211,238,0.9))' }
+                      : undefined
+                  }
+                />
+              );
+            })}
+
+            {drawingStroke && (
+              <path
+                d={pointsToSmoothSvgPath(drawingStroke.points)}
+                fill="none"
+                stroke={drawingStroke.color}
+                strokeWidth={drawingStroke.width}
+                strokeOpacity={
+                  drawingStroke.opacity ??
+                  (drawingStroke.isHighlighter ? 0.38 : 1)
+                }
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+
+            {/* Live Lasso Selection Loop */}
+            {lassoPoints && lassoPoints.length > 1 && (
+              <polygon
+                points={lassoPoints.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="rgba(34, 211, 238, 0.08)"
+                stroke="#22D3EE"
+                strokeWidth={1.5}
+                strokeDasharray="5 3"
+              />
+            )}
+
+            {/* Selected Ink Bounding Box (Drag to Move) */}
+            {(() => {
+              if (selectedStrokeIds.length === 0) return null;
+              const selectedSet = new Set(selectedStrokeIds);
+              const selectedStrokes = doc.strokes.filter((st) =>
+                selectedSet.has(st.id),
+              );
+              const box = getStrokesBoundingBox(selectedStrokes);
+              if (!box) return null;
+              return (
+                <rect
+                  data-testid="lasso-selection-box"
+                  x={box.minX - 6}
+                  y={box.minY - 6}
+                  width={box.width + 12}
+                  height={box.height + 12}
+                  rx={6}
+                  fill="rgba(34, 211, 238, 0.06)"
+                  stroke="#22D3EE"
+                  strokeWidth={1.5}
+                  strokeDasharray="5 3"
+                  onMouseDown={startSelectedStrokesDrag}
+                  className="pointer-events-auto cursor-move"
+                />
+              );
+            })()}
+
+            {/* Live Circular Eraser Cursor Ring */}
+            {tool === 'eraser' && eraserCursor && (
+              <circle
+                data-testid="eraser-cursor-ring"
+                cx={eraserCursor.x}
+                cy={eraserCursor.y}
+                r={ERASER_RADII[eraserSize]}
+                fill={
+                  eraserMode === 'point'
+                    ? 'rgba(244, 63, 94, 0.12)'
+                    : 'rgba(34, 211, 238, 0.1)'
+                }
+                stroke={eraserMode === 'point' ? '#F43F5E' : '#22D3EE'}
+                strokeWidth={1.5}
+                strokeDasharray={eraserMode === 'stroke' ? '3 2' : undefined}
+                className="pointer-events-none"
+              />
+            )}
+          </svg>
+
+          {/* Floating Recolor / Delete Bar for Lassoed Ink Strokes */}
+          {(() => {
+            if (selectedStrokeIds.length === 0) return null;
+            const selectedSet = new Set(selectedStrokeIds);
+            const selectedStrokes = doc.strokes.filter((st) =>
+              selectedSet.has(st.id),
+            );
+            const box = getStrokesBoundingBox(selectedStrokes);
+            if (!box) return null;
+            return (
+              <div
+                data-testid="lasso-action-bar"
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{
+                  left: `${Math.max(8, box.minX)}px`,
+                  top: `${Math.max(8, box.minY - 40)}px`,
+                }}
+                className="absolute z-30 flex items-center gap-1.5 rounded-xl border border-strong bg-surface px-2 py-1 shadow-xl"
+              >
+                {CANVAS_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    title={`Recolor ink ${c}`}
+                    onClick={() => {
+                      const prev = docRef.current;
+                      emitChange({
+                        ...prev,
+                        strokes: prev.strokes.map((st) =>
+                          selectedSet.has(st.id) ? { ...st, color: c } : st,
+                        ),
+                      });
+                    }}
+                    style={{ backgroundColor: c }}
+                    className="h-4 w-4 rounded-full border border-strong transition-transform hover:scale-110"
+                  />
+                ))}
+                <span className="mx-0.5 h-3.5 w-px bg-border-subtle" />
+                <button
+                  type="button"
+                  data-testid="lasso-delete-btn"
+                  title="Delete selected ink (Delete)"
+                  onClick={() => {
+                    const prev = docRef.current;
+                    emitChange({
+                      ...prev,
+                      strokes: prev.strokes.filter((st) => !selectedSet.has(st.id)),
+                    });
+                    setSelectedStrokeIds([]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                >
+                  <Trash2 size={12} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

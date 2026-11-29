@@ -37,10 +37,11 @@
 }
 
 .lumina-tiptap .ProseMirror mark {
-  background-color: rgba(250, 204, 21, 0.35);
+  background-color: rgba(250, 204, 21, 0.42);
   color: inherit;
   border-radius: 0.2rem;
   padding: 0 0.15rem;
+  box-decoration-break: clone;
 }
 
 .lumina-tiptap .ProseMirror h1 {
