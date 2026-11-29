@@ -170,6 +170,7 @@ export interface NotesStore extends NotesStateSnapshot {
   movePage: (pageId: string, targetSectionId: string) => Promise<PageDetailDto | null>;
   openMoveOrCopyModal: (pageId: string, title: string) => Promise<void>;
   closeMoveOrCopyModal: () => void;
+  openQuickNotes: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -1174,6 +1175,27 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
   },
 
   closeMoveOrCopyModal: () => set({ moveOrCopyTarget: null }),
+
+  openQuickNotes: async () => {
+    const notebooks = get().notebooks;
+    if (notebooks.length === 0) return;
+    for (const nb of notebooks) {
+      let secs = get().sectionsByNotebook[nb.id];
+      if (!secs) {
+        secs = await listSections(nb.id);
+        set((state) => ({
+          sectionsByNotebook: { ...state.sectionsByNotebook, [nb.id]: secs },
+        }));
+      }
+      const quick = secs.find((s) => s.title.toLowerCase() === 'quick notes');
+      if (quick) {
+        await get().selectSection(quick.id, nb.id);
+        return;
+      }
+    }
+    const created = await get().createSection(notebooks[0].id, 'Quick Notes', '#F59E0B');
+    await get().selectSection(created.id, notebooks[0].id);
+  },
 
   clearError: () => set({ error: null }),
 }));

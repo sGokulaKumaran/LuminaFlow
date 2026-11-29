@@ -165,4 +165,22 @@ describe('NotesWorkspace & ExportModal integration', () => {
     await user.click(screen.getByTestId('notes-shortcuts-close'));
     expect(screen.queryByTestId('notes-shortcuts-modal')).not.toBeInTheDocument();
   });
+
+  it('does not spawn containers on right-click and prunes empty containers on left-click', async () => {
+    render(<App />);
+    const canvas = await screen.findByTestId('freestyle-canvas');
+    const initialContainers = screen.getAllByTestId(/^note-container-/);
+    expect(initialContainers).toHaveLength(1);
+
+    // Right-click opens canvas context menu without spawning containers
+    fireEvent.contextMenu(canvas, { clientX: 200, clientY: 200 });
+    expect(await screen.findByTestId('canvas-context-menu')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^note-container-/)).toHaveLength(1);
+
+    // Left-click replaces empty container rather than accumulating empty boxes
+    fireEvent.mouseDown(canvas, { button: 0, clientX: 250, clientY: 250 });
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^note-container-/)).toHaveLength(1);
+    });
+  });
 });

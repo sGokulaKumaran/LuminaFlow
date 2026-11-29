@@ -7,6 +7,7 @@ import {
   FilePlus,
   FolderInput,
   FolderPlus,
+  Link2,
   Pencil,
   Trash2,
 } from 'lucide-react';
@@ -63,6 +64,7 @@ interface NoteContextMenuProps {
   onMakeSubpage?: () => void;
   onPromoteSubpage?: () => void;
   onCopyPage?: () => void;
+  onCopyLinkToPage?: () => void;
   onPastePage?: () => void;
   canPastePage?: boolean;
   onMoveOrCopyPage?: () => void;
@@ -80,6 +82,7 @@ export function NoteContextMenu({
   onMakeSubpage,
   onPromoteSubpage,
   onCopyPage,
+  onCopyLinkToPage,
   onPastePage,
   canPastePage,
   onMoveOrCopyPage,
@@ -233,6 +236,20 @@ export function NoteContextMenu({
             >
               <Copy size={13} strokeWidth={1.5} />
               <span>Copy Page</span>
+            </button>
+          )}
+          {onCopyLinkToPage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onCopyLinkToPage();
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink-secondary hover:bg-elevated hover:text-ink"
+            >
+              <Link2 size={13} strokeWidth={1.5} />
+              <span>Copy Link to Page</span>
             </button>
           )}
           {onMoveOrCopyPage && (

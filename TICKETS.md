@@ -15,6 +15,8 @@
 | T-002A | `[x]` | OneNote Vertical Notebook UI & Soft-Delete Trash | T-001 |
 | T-002B | `[x]` | OneNote Shortcuts & To-Do UX Overhaul (Logbook, Undo, Trash) | T-001, T-002, T-002A |
 | T-002C | `[x]` | OneNote Freestyle Infinite Canvas, Shapes & Copy/Move Page | T-002A, T-002B |
+| T-002D | `[x]` | OneNote Core Canvas & Note-Taking Suite | T-002C |
+| T-002E | `[x]` | True OneNote Canvas Editor Fidelity | T-002D |
 | T-003 | `[ ]` | Strategic Plan UI & Visual Graph Suite | T-001, T-002 |
 | T-004 | `[ ]` | Windows System Tray & Dual-Cadence Notification Scheduler | T-001 |
 | T-005 | `[ ]` | Credential Vault (`keyring`) & Hybrid Cloud AI Auto-Router (Rust) | T-001 |
@@ -85,6 +87,28 @@
 - **Acceptance Criteria:**
   - `cargo test` in `src-tauri/`, `npm test`, and `npm run build` pass with zero errors.
 - **Notes:** Completed 2026-11-29 — `cargo test` (20/20), `npm test` (28/28), and `npm run build` passed.
+
+### T-002D: OneNote Core Canvas & Note-Taking Suite
+- **Status:** `[x]` Done
+- **Depends On:** T-002C
+- **Context Pointers:** `src/lib/types.ts`, `src/stores/useNotesStore.ts`, `src/features/notes/FreestyleCanvas.tsx`, `src/features/notes/NotesWorkspace.tsx`, `src/features/notes/NoteContextMenu.tsx`
+- **Functionality & Scope:**
+  - Replicate core OneNote features identified from `ONENOTE.EXE` / `onmain.DLL` via REA: Rule Lines & Grid Paper (`paperStyle`, `pageColor`), Canvas Zoom (`50%`–`200%` + `Ctrl+Wheel`), Highlighter pen + Stroke Thickness, Full-Page distraction-free toggle, Inline Note Tags (`Important`, `Question`, `Idea`, `Remember`), Internal `[[Page]]` links (`Copy Link to Page` + Insert Link picker), and pinned Quick Notes shortcut.
+- **Acceptance Criteria:**
+  - `npm test` and `npm run build` pass with zero errors.
+- **Notes:** Completed 2026-11-29 — `npm test` (28/28) and `npm run build` passed.
+
+### T-002E: True OneNote Canvas Editor Fidelity
+- **Status:** `[x]` Done
+- **Depends On:** T-002D
+- **Context Pointers:** `src/features/notes/TipTapEditor.tsx`, `src/features/notes/FreestyleCanvas.tsx`
+- **Functionality & Scope:**
+  - Fix right-click spawning containers (`e.button === 0` only); auto-focus newly created containers and auto-remove empty containers on click-away.
+  - Render idle Note Containers as borderless/transparent until hovered or focused, and show formatting toolbar only on the active container.
+  - Add shape dragging & `Delete`/`Backspace` removal, `Shift+Drag` container merging, and a right-click canvas context menu.
+- **Acceptance Criteria:**
+  - `npm test` and `npm run build` pass with zero errors.
+- **Notes:** Completed 2026-11-29 — `npm test` (29/29) and `npm run build` passed.
 
 ### T-003: Strategic Plan UI & Visual Graph Suite
 - **Status:** `[ ]` Pending

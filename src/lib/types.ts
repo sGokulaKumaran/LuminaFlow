@@ -184,6 +184,12 @@ export interface DeleteConfirmTarget {
 }
 
 export type CanvasShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'arrow';
+export type PaperStyle =
+  | 'none'
+  | 'ruled-narrow'
+  | 'ruled-wide'
+  | 'grid-small'
+  | 'grid-large';
 
 export interface CanvasContainer {
   id: string;
@@ -208,6 +214,7 @@ export interface CanvasStroke {
   points: Array<{ x: number; y: number }>;
   color: string;
   width: number;
+  isHighlighter?: boolean;
 }
 
 export interface OneNoteCanvasDoc {
@@ -215,6 +222,8 @@ export interface OneNoteCanvasDoc {
   containers: CanvasContainer[];
   shapes: CanvasShape[];
   strokes: CanvasStroke[];
+  paperStyle?: PaperStyle;
+  pageColor?: string;
 }
 
 export interface SearchNotesInput {

@@ -67,6 +67,8 @@ export interface TipTapEditorProps {
   inlineAiNotice?: InlineAiNotice | null;
   onDismissNotice?: () => void;
   onEditorReady?: (editor: Editor | null) => void;
+  showToolbar?: boolean;
+  autoFocus?: boolean;
 }
 
 export function TipTapEditor({
@@ -77,6 +79,8 @@ export function TipTapEditor({
   inlineAiNotice,
   onDismissNotice,
   onEditorReady,
+  showToolbar = true,
+  autoFocus = false,
 }: TipTapEditorProps) {
   const [imagePopoverOpen, setImagePopoverOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
@@ -195,7 +199,10 @@ export function TipTapEditor({
 
   useEffect(() => {
     onEditorReady?.(editor);
-  }, [editor, onEditorReady]);
+    if (editor && autoFocus) {
+      editor.commands.focus('end');
+    }
+  }, [editor, onEditorReady, autoFocus]);
 
   useEffect(() => {
     if (!editor) return;
@@ -243,10 +250,11 @@ export function TipTapEditor({
   return (
     <div data-testid="tiptap-editor" className="flex min-h-0 flex-1 flex-col">
       {/* Compact Block Toolbar */}
-      <div
-        data-testid="editor-toolbar"
-        className="relative flex flex-wrap items-center gap-1 border-b border-subtle pb-2 mb-2"
-      >
+      {showToolbar && (
+        <div
+          data-testid="editor-toolbar"
+          className="relative flex flex-wrap items-center gap-1 border-b border-subtle pb-2 mb-2"
+        >
         <button
           type="button"
           data-testid="toolbar-h1"
@@ -454,7 +462,8 @@ export function TipTapEditor({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Inline AI Notification Banner */}
       {inlineAiNotice && (

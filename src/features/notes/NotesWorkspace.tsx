@@ -17,12 +17,15 @@ import {
   FileText,
   Hash,
   Keyboard,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
   Search,
+  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -150,6 +153,7 @@ export function NotesWorkspace() {
   const copyPage = useNotesStore((s) => s.copyPage);
   const pastePage = useNotesStore((s) => s.pastePage);
   const openMoveOrCopyModal = useNotesStore((s) => s.openMoveOrCopyModal);
+  const openQuickNotes = useNotesStore((s) => s.openQuickNotes);
 
   const [notebooksPaneCollapsed, setNotebooksPaneCollapsed] = useState(false);
   const [pagesPaneCollapsed, setPagesPaneCollapsed] = useState(false);
@@ -1093,8 +1097,17 @@ export function NotesWorkspace() {
               })}
             </div>
 
-            {/* Deleted Notes & Tags Footer */}
-            <div className="border-t border-subtle p-2.5 space-y-2.5">
+            {/* Quick Notes, Deleted Notes & Tags Footer */}
+            <div className="border-t border-subtle p-2.5 space-y-2">
+              <button
+                type="button"
+                data-testid="open-quick-notes-btn"
+                onClick={() => void openQuickNotes()}
+                className="flex w-full items-center gap-1.5 rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-xs text-ink-secondary hover:border-amber-400/50 hover:text-ink transition-colors"
+              >
+                <StickyNote size={13} strokeWidth={1.5} className="text-amber-400" />
+                <span>Quick Notes</span>
+              </button>
               <button
                 type="button"
                 data-testid="open-deleted-notes-btn"
@@ -1364,6 +1377,27 @@ export function NotesWorkspace() {
                   </span>
                   <button
                     type="button"
+                    data-testid="toggle-full-page-btn"
+                    title={
+                      notebooksPaneCollapsed && pagesPaneCollapsed
+                        ? 'Exit Full Page View'
+                        : 'Full Page View'
+                    }
+                    onClick={() => {
+                      const isFull = notebooksPaneCollapsed && pagesPaneCollapsed;
+                      setNotebooksPaneCollapsed(!isFull);
+                      setPagesPaneCollapsed(!isFull);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface px-2 py-1 text-xs text-ink-secondary hover:border-prism-cyan hover:text-ink transition-colors"
+                  >
+                    {notebooksPaneCollapsed && pagesPaneCollapsed ? (
+                      <Minimize2 size={13} strokeWidth={1.5} />
+                    ) : (
+                      <Maximize2 size={13} strokeWidth={1.5} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     data-testid="open-notes-shortcuts-btn"
                     title="Keyboard Shortcuts"
                     onClick={() => setShortcutsOpen(true)}
@@ -1535,6 +1569,13 @@ export function NotesWorkspace() {
         onCopyPage={() => {
           if (contextMenu?.kind === 'page') {
             copyPage(contextMenu.id);
+          }
+        }}
+        onCopyLinkToPage={() => {
+          if (contextMenu?.kind === 'page') {
+            void navigator.clipboard?.writeText(
+              `[[${contextMenu.title}]] (luminaflow://page/${contextMenu.id})`,
+            );
           }
         }}
         onPastePage={() => {
