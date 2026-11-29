@@ -26,12 +26,15 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Highlighter,
   Image as ImageIcon,
   Info,
   Italic,
   ListChecks,
   Sparkles,
+  Strikethrough,
   Table as TableIcon,
+  Underline,
   Upload,
   Wand2,
   X,
@@ -39,6 +42,7 @@ import {
 import type { InlineAiAction, InlineAiResultDto } from '../../lib/types';
 import type { InlineAiNotice } from '../../stores/useNotesStore';
 import { CalloutNode } from './extensions/CalloutNode';
+import { HighlightMark, UnderlineMark } from './extensions/InlineFormatting';
 import {
   buildSlashCommandItems,
   createSlashSuggestion,
@@ -70,6 +74,8 @@ export interface TipTapEditorProps {
   showToolbar?: boolean;
   autoFocus?: boolean;
   compact?: boolean;
+  useExternalHistory?: boolean;
+  externalSyncVersion?: number;
 }
 
 export function TipTapEditor({
@@ -83,12 +89,15 @@ export function TipTapEditor({
   showToolbar = true,
   autoFocus = false,
   compact = false,
+  useExternalHistory = false,
+  externalSyncVersion = 0,
 }: TipTapEditorProps) {
   const [imagePopoverOpen, setImagePopoverOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [imageAlt, setImageAlt] = useState('');
 
   const lastLoadedPageIdRef = useRef<string>(pageId);
+  const lastSyncVersionRef = useRef<number>(externalSyncVersion);
   const hasAutoFocusedRef = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -158,7 +167,10 @@ export function TipTapEditor({
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
         codeBlock: false,
+        ...(useExternalHistory ? { history: false } : {}),
       }),
+      UnderlineMark,
+      HighlightMark,
       Placeholder.configure({
         placeholder: "Start writing, or type '/' for blocks & AI commands...",
       }),
@@ -175,7 +187,7 @@ export function TipTapEditor({
         suggestion: createSlashSuggestion(() => slashItemsRef.current),
       }),
     ],
-    [],
+    [useExternalHistory],
   );
 
   const editor = useEditor({
@@ -217,12 +229,18 @@ export function TipTapEditor({
   }, [editor, onEditorReady, autoFocus]);
 
   useEffect(() => {
-    if (!editor) return;
-    if (lastLoadedPageIdRef.current !== pageId) {
+    if (!editor || editor.isDestroyed) return;
+    const pageChanged = lastLoadedPageIdRef.current !== pageId;
+    const historySynced = lastSyncVersionRef.current !== externalSyncVersion;
+    if (pageChanged || historySynced) {
       lastLoadedPageIdRef.current = pageId;
-      editor.commands.setContent(parseInitialContent(contentJson), false);
+      lastSyncVersionRef.current = externalSyncVersion;
+      const currentJson = JSON.stringify(editor.getJSON());
+      if (currentJson !== contentJson) {
+        editor.commands.setContent(parseInitialContent(contentJson), false);
+      }
     }
-  }, [editor, pageId, contentJson]);
+  }, [editor, pageId, contentJson, externalSyncVersion]);
 
   const insertImageSrc = useCallback(
     (src: string, altText?: string) => {
@@ -318,7 +336,8 @@ export function TipTapEditor({
         <button
           type="button"
           data-testid="toolbar-bold"
-          title="Bold"
+          title="Bold (Ctrl+B)"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor?.chain().focus().toggleBold().run()}
           className={`rounded-md p-1.5 text-xs transition-colors ${
             editor?.isActive('bold')
@@ -331,7 +350,8 @@ export function TipTapEditor({
         <button
           type="button"
           data-testid="toolbar-italic"
-          title="Italic"
+          title="Italic (Ctrl+I)"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor?.chain().focus().toggleItalic().run()}
           className={`rounded-md p-1.5 text-xs transition-colors ${
             editor?.isActive('italic')
@@ -340,6 +360,48 @@ export function TipTapEditor({
           }`}
         >
           <Italic size={15} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          data-testid="toolbar-underline"
+          title="Underline (Ctrl+U)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor?.chain().focus().toggleUnderline().run()}
+          className={`rounded-md p-1.5 text-xs transition-colors ${
+            editor?.isActive('underline')
+              ? 'bg-elevated text-prism-cyan'
+              : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+          }`}
+        >
+          <Underline size={15} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          data-testid="toolbar-strike"
+          title="Strikethrough"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor?.chain().focus().toggleStrike().run()}
+          className={`rounded-md p-1.5 text-xs transition-colors ${
+            editor?.isActive('strike')
+              ? 'bg-elevated text-prism-cyan'
+              : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+          }`}
+        >
+          <Strikethrough size={15} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          data-testid="toolbar-highlight"
+          title="Highlight (Ctrl+Shift+H)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor?.chain().focus().toggleHighlight().run()}
+          className={`rounded-md p-1.5 text-xs transition-colors ${
+            editor?.isActive('highlight')
+              ? 'bg-elevated text-prism-cyan'
+              : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+          }`}
+        >
+          <Highlighter size={15} strokeWidth={1.5} />
         </button>
 
         <span className="mx-1 h-4 w-px bg-border-subtle" />
@@ -522,34 +584,83 @@ export function TipTapEditor({
           >
             <div
               data-testid="editor-bubble-menu"
+              onMouseDown={(e) => e.preventDefault()}
               className="flex items-center gap-0.5 rounded-xl border border-strong bg-surface p-1 shadow-prism"
             >
               <button
                 type="button"
+                data-testid="bubble-bold"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => editor.chain().focus().toggleBold().run()}
                 className={`rounded-md p-1.5 text-xs ${
                   editor.isActive('bold')
                     ? 'bg-elevated text-prism-cyan'
                     : 'text-ink-secondary hover:bg-elevated hover:text-ink'
                 }`}
-                title="Bold"
+                title="Bold (Ctrl+B)"
               >
                 <Bold size={13} strokeWidth={1.5} />
               </button>
               <button
                 type="button"
+                data-testid="bubble-italic"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => editor.chain().focus().toggleItalic().run()}
                 className={`rounded-md p-1.5 text-xs ${
                   editor.isActive('italic')
                     ? 'bg-elevated text-prism-cyan'
                     : 'text-ink-secondary hover:bg-elevated hover:text-ink'
                 }`}
-                title="Italic"
+                title="Italic (Ctrl+I)"
               >
                 <Italic size={13} strokeWidth={1.5} />
               </button>
               <button
                 type="button"
+                data-testid="bubble-underline"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleUnderline().run()}
+                className={`rounded-md p-1.5 text-xs ${
+                  editor.isActive('underline')
+                    ? 'bg-elevated text-prism-cyan'
+                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                }`}
+                title="Underline (Ctrl+U)"
+              >
+                <Underline size={13} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                data-testid="bubble-strike"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleStrike().run()}
+                className={`rounded-md p-1.5 text-xs ${
+                  editor.isActive('strike')
+                    ? 'bg-elevated text-prism-cyan'
+                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                }`}
+                title="Strikethrough"
+              >
+                <Strikethrough size={13} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                data-testid="bubble-highlight"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleHighlight().run()}
+                className={`rounded-md p-1.5 text-xs ${
+                  editor.isActive('highlight')
+                    ? 'bg-elevated text-prism-cyan'
+                    : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                }`}
+                title="Highlight (Ctrl+Shift+H)"
+              >
+                <Highlighter size={13} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                data-testid="bubble-code"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => editor.chain().focus().toggleCode().run()}
                 className={`rounded-md p-1.5 text-xs ${
                   editor.isActive('code')
@@ -566,6 +677,7 @@ export function TipTapEditor({
               <button
                 type="button"
                 data-testid="inline-ai-rewrite"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void handleInlineAi('rewrite', getSelectedText())}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
               >
@@ -575,6 +687,7 @@ export function TipTapEditor({
               <button
                 type="button"
                 data-testid="inline-ai-summarize"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void handleInlineAi('summarize', getSelectedText())}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
               >
@@ -584,6 +697,7 @@ export function TipTapEditor({
               <button
                 type="button"
                 data-testid="inline-ai-extract-todos"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() =>
                   void handleInlineAi('extract_todos', getSelectedText())
                 }

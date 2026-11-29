@@ -16,6 +16,33 @@
   margin: 0.45rem 0;
 }
 
+.lumina-tiptap .ProseMirror strong,
+.lumina-tiptap .ProseMirror b {
+  font-weight: 700;
+}
+
+.lumina-tiptap .ProseMirror em,
+.lumina-tiptap .ProseMirror i {
+  font-style: italic;
+}
+
+.lumina-tiptap .ProseMirror u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.lumina-tiptap .ProseMirror s {
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+
+.lumina-tiptap .ProseMirror mark {
+  background-color: rgba(250, 204, 21, 0.35);
+  color: inherit;
+  border-radius: 0.2rem;
+  padding: 0 0.15rem;
+}
+
 .lumina-tiptap .ProseMirror h1 {
   font-size: 1.75rem;
   font-weight: 700;

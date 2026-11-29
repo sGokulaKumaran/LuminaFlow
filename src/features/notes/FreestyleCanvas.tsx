@@ -20,8 +20,10 @@ import {
   MousePointer,
   PenTool,
   Plus,
+  Redo2,
   Square,
   Triangle,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -47,6 +49,32 @@ const MIN_CONTAINER_WIDTH = 180;
 const MAX_CONTAINER_WIDTH = 1200;
 const MIN_CONTAINER_HEIGHT = 72;
 const MAX_CONTAINER_HEIGHT = 2000;
+
+// OneNote-style page-level HistoryManager (mirrors Jot::UseHistoryManager / priPropertySetUndo)
+const MAX_HISTORY_STEPS = 100;
+const TYPING_COALESCE_MS = 500;
+
+interface HistorySnapshot {
+  docJson: string;
+  activeContainerId: string | null;
+}
+
+interface PageHistoryStack {
+  past: HistorySnapshot[];
+  future: HistorySnapshot[];
+  lastCoalesceAt: number;
+}
+
+const pageHistoryStacks = new Map<string, PageHistoryStack>();
+
+function getPageHistory(pageId: string): PageHistoryStack {
+  let stack = pageHistoryStacks.get(pageId);
+  if (!stack) {
+    stack = { past: [], future: [], lastCoalesceAt: 0 };
+    pageHistoryStacks.set(pageId, stack);
+  }
+  return stack;
+}
 
 const NOTE_TAGS = [
   { label: '★ Important', text: '★ [Important] ' },
@@ -305,6 +333,15 @@ function FreestyleCanvasInner({
   const lastPageIdRef = useRef(pageId);
   const docRef = useRef(doc);
   docRef.current = doc;
+  const activeContainerIdRef = useRef(activeContainerId);
+  activeContainerIdRef.current = activeContainerId;
+
+  const [historySyncVersion, setHistorySyncVersion] = useState(0);
+  const [, setHistoryTick] = useState(0);
+
+  const historyStack = getPageHistory(pageId);
+  const canUndo = historyStack.past.length > 0;
+  const canRedo = historyStack.future.length > 0;
 
   useEffect(() => {
     if (lastPageIdRef.current !== pageId) {
@@ -315,20 +352,134 @@ function FreestyleCanvasInner({
       setAutoFocusContainerId(null);
       setSelectedShapeId(null);
       setCanvasMenu(null);
+      setHistoryTick((t) => t + 1);
     }
   }, [pageId, contentJson]);
 
   const emitChange = useCallback(
-    (next: OneNoteCanvasDoc) => {
+    (
+      next: OneNoteCanvasDoc,
+      options?: {
+        beforeDoc?: OneNoteCanvasDoc;
+        coalesce?: boolean;
+        skipHistory?: boolean;
+      },
+    ) => {
+      const nextJson = JSON.stringify(next);
+      if (!options?.skipHistory) {
+        const beforeJson = JSON.stringify(options?.beforeDoc ?? docRef.current);
+        if (beforeJson !== nextJson) {
+          const stack = getPageHistory(pageId);
+          const now = Date.now();
+          const shouldCoalesce =
+            options?.coalesce &&
+            stack.past.length > 0 &&
+            now - stack.lastCoalesceAt < TYPING_COALESCE_MS;
+
+          if (!shouldCoalesce) {
+            stack.past.push({
+              docJson: beforeJson,
+              activeContainerId: activeContainerIdRef.current,
+            });
+            if (stack.past.length > MAX_HISTORY_STEPS) {
+              stack.past.shift();
+            }
+          }
+          stack.future = [];
+          stack.lastCoalesceAt = options?.coalesce ? now : 0;
+          setHistoryTick((t) => t + 1);
+        }
+      }
+
       setDoc(next);
       const plainText = next.containers
         .map((c) => extractPlainTextFromDoc(c.content))
         .filter(Boolean)
         .join('\n');
-      onChange(JSON.stringify(next), plainText);
+      onChange(nextJson, plainText);
     },
-    [onChange],
+    [onChange, pageId],
   );
+
+  const handleUndo = useCallback(() => {
+    const stack = getPageHistory(pageId);
+    if (stack.past.length === 0) return;
+    const previous = stack.past.pop()!;
+    stack.future.push({
+      docJson: JSON.stringify(docRef.current),
+      activeContainerId: activeContainerIdRef.current,
+    });
+    if (stack.future.length > MAX_HISTORY_STEPS) {
+      stack.future.shift();
+    }
+    stack.lastCoalesceAt = 0;
+
+    const restoredDoc = parseCanvasDoc(previous.docJson);
+    const restoredActiveId =
+      previous.activeContainerId &&
+      restoredDoc.containers.some((c) => c.id === previous.activeContainerId)
+        ? previous.activeContainerId
+        : restoredDoc.containers[0]?.id ?? null;
+
+    setActiveContainerId(restoredActiveId);
+    setSelectedShapeId(null);
+    setHistorySyncVersion((v) => v + 1);
+    setHistoryTick((t) => t + 1);
+    emitChange(restoredDoc, { skipHistory: true });
+  }, [pageId, emitChange]);
+
+  const handleRedo = useCallback(() => {
+    const stack = getPageHistory(pageId);
+    if (stack.future.length === 0) return;
+    const nextSnap = stack.future.pop()!;
+    stack.past.push({
+      docJson: JSON.stringify(docRef.current),
+      activeContainerId: activeContainerIdRef.current,
+    });
+    if (stack.past.length > MAX_HISTORY_STEPS) {
+      stack.past.shift();
+    }
+    stack.lastCoalesceAt = 0;
+
+    const restoredDoc = parseCanvasDoc(nextSnap.docJson);
+    const restoredActiveId =
+      nextSnap.activeContainerId &&
+      restoredDoc.containers.some((c) => c.id === nextSnap.activeContainerId)
+        ? nextSnap.activeContainerId
+        : restoredDoc.containers[0]?.id ?? null;
+
+    setActiveContainerId(restoredActiveId);
+    setSelectedShapeId(null);
+    setHistorySyncVersion((v) => v + 1);
+    setHistoryTick((t) => t + 1);
+    emitChange(restoredDoc, { skipHistory: true });
+  }, [pageId, emitChange]);
+
+  // Unified page-level Undo / Redo keyboard shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = (e.key ?? '').toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      // Let native inputs outside ProseMirror (e.g. page title, search bar) keep native undo
+      if (tag === 'input' || tag === 'textarea') {
+        return;
+      }
+
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
 
   // Delete selected shape with Delete / Backspace
   useEffect(() => {
@@ -381,7 +532,7 @@ function FreestyleCanvasInner({
           c.id === containerId ? { ...c, content: parsedContent } : c,
         ),
       };
-      emitChange(next);
+      emitChange(next, { coalesce: true });
     },
     [emitChange],
   );
@@ -392,6 +543,7 @@ function FreestyleCanvasInner({
   ) => {
     e.preventDefault();
     e.stopPropagation();
+    const beforeDoc = docRef.current;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = container.x;
@@ -450,12 +602,12 @@ function FreestyleCanvasInner({
                   : c,
               ),
           };
-          emitChange(mergedDoc);
+          emitChange(mergedDoc, { beforeDoc });
           setActiveContainerId(target.id);
           return;
         }
       }
-      emitChange(latest);
+      emitChange(latest, { beforeDoc });
     };
 
     window.addEventListener('mousemove', onMove);
@@ -484,6 +636,7 @@ function FreestyleCanvasInner({
     setActiveContainerId(container.id);
     setSelectedShapeId(null);
 
+    const beforeDoc = docRef.current;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = container.x;
@@ -560,7 +713,7 @@ function FreestyleCanvasInner({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      emitChange(docRef.current);
+      emitChange(docRef.current, { beforeDoc });
     };
 
     window.addEventListener('mousemove', onMove);
@@ -574,6 +727,7 @@ function FreestyleCanvasInner({
     if (e.button !== 0 || tool !== 'type') return;
     e.stopPropagation();
     setSelectedShapeId(shape.id);
+    const beforeDoc = docRef.current;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = shape.x;
@@ -595,7 +749,7 @@ function FreestyleCanvasInner({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      emitChange(docRef.current);
+      emitChange(docRef.current, { beforeDoc });
     };
 
     window.addEventListener('mousemove', onMove);
@@ -835,6 +989,31 @@ function FreestyleCanvasInner({
       {/* OneNote Draw / Canvas Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-surface px-2.5 py-1.5 text-xs">
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="canvas-undo-btn"
+            title="Undo (Ctrl+Z)"
+            disabled={!canUndo}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleUndo}
+            className="inline-flex items-center rounded-lg px-2 py-1 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <Undo2 size={13} strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-redo-btn"
+            title="Redo (Ctrl+Y)"
+            disabled={!canRedo}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleRedo}
+            className="inline-flex items-center rounded-lg px-2 py-1 text-ink-secondary transition-colors hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <Redo2 size={13} strokeWidth={1.5} />
+          </button>
+
+          <span className="mx-1 h-4 w-px bg-border-subtle" />
+
           {(
             [
               { id: 'type', label: 'Type / Select', icon: MousePointer },
@@ -1317,6 +1496,8 @@ function FreestyleCanvasInner({
                     pageId={`${pageId}:${container.id}`}
                     contentJson={JSON.stringify(container.content)}
                     compact
+                    useExternalHistory
+                    externalSyncVersion={historySyncVersion}
                     showToolbar={isActive || doc.containers.length === 1}
                     autoFocus={autoFocusContainerId === container.id}
                     onChange={(nextJson) =>

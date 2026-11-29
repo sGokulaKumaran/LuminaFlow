@@ -237,4 +237,59 @@ describe('NotesWorkspace & ExportModal integration', () => {
       screen.queryByText('Canvas recovered from an editor state reset.'),
     ).not.toBeInTheDocument();
   });
+
+  it('supports unified page-level Undo/Redo and non-activating Mini-Toolbar formatting controls', async () => {
+    render(<App />);
+    await screen.findByTestId('freestyle-canvas');
+
+    const container = screen.getAllByTestId(/^note-container-/)[0];
+    const initialWidth = parseInt(container.style.width, 10);
+    const undoBtn = screen.getByTestId('canvas-undo-btn');
+    const redoBtn = screen.getByTestId('canvas-redo-btn');
+
+    // Resize container to record an undo step
+    const eHandle = container.querySelector(
+      '[aria-label="Resize right edge"]',
+    ) as HTMLElement;
+    fireEvent.mouseDown(eHandle, { clientX: 400, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 500, clientY: 200 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      expect(parseInt(container.style.width, 10)).toBe(initialWidth + 100);
+      expect(undoBtn).not.toBeDisabled();
+    });
+
+    // Undo via button restores previous width and enables Redo
+    fireEvent.click(undoBtn);
+    await waitFor(() => {
+      expect(parseInt(container.style.width, 10)).toBe(initialWidth);
+      expect(redoBtn).not.toBeDisabled();
+    });
+
+    // Redo via Ctrl+Y re-applies width
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true });
+    await waitFor(() => {
+      expect(parseInt(container.style.width, 10)).toBe(initialWidth + 100);
+    });
+
+    // Undo via Ctrl+Z restores again
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    await waitFor(() => {
+      expect(parseInt(container.style.width, 10)).toBe(initialWidth);
+    });
+
+    // Verify new OneNote Mini-Toolbar marks exist and prevent mousedown focus theft
+    const toolbarBold = screen.getByTestId('toolbar-bold');
+    expect(screen.getByTestId('toolbar-underline')).toBeInTheDocument();
+    expect(screen.getByTestId('toolbar-strike')).toBeInTheDocument();
+    expect(screen.getByTestId('toolbar-highlight')).toBeInTheDocument();
+
+    const mousedownEvent = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    toolbarBold.dispatchEvent(mousedownEvent);
+    expect(mousedownEvent.defaultPrevented).toBe(true);
+  });
 });
