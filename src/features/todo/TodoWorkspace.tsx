@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import {
+  BookCheck,
   Calendar,
   CalendarClock,
   CheckSquare,
@@ -9,18 +10,27 @@ import {
   Layers,
   List,
   Target,
+  Trash2,
 } from 'lucide-react';
 import type { TaskView } from '../../lib/types';
 import { useTodoStore } from '../../stores/useTodoStore';
 import { QuickAddTask } from './QuickAddTask';
+import { TodoDeleteConfirmModal } from './TodoDeleteConfirmModal';
 import { TodoKanbanView } from './TodoKanbanView';
 import { TodoListView } from './TodoListView';
+import { TodoUndoToast } from './TodoUndoToast';
 
-const SMART_VIEWS: { id: TaskView; label: string; icon: typeof Inbox }[] = [
+const SMART_VIEWS: {
+  id: Exclude<TaskView, 'project'>;
+  label: string;
+  icon: typeof Inbox;
+}[] = [
   { id: 'inbox', label: 'Inbox', icon: Inbox },
   { id: 'today', label: 'Today', icon: Calendar },
   { id: 'upcoming', label: 'Upcoming', icon: CalendarClock },
   { id: 'all', label: 'All Tasks', icon: Layers },
+  { id: 'logbook', label: 'Logbook', icon: BookCheck },
+  { id: 'trash', label: 'Trash', icon: Trash2 },
 ];
 
 export function TodoWorkspace() {
@@ -32,16 +42,36 @@ export function TodoWorkspace() {
   const tasks = useTodoStore((s) => s.tasks);
   const projects = useTodoStore((s) => s.projects);
   const strategicGoals = useTodoStore((s) => s.strategicGoals);
+  const viewCounts = useTodoStore((s) => s.viewCounts);
+  const undoToast = useTodoStore((s) => s.undoToast);
 
   const setPlanTab = useTodoStore((s) => s.setPlanTab);
   const setLayoutMode = useTodoStore((s) => s.setLayoutMode);
   const setView = useTodoStore((s) => s.setView);
   const setShowCompleted = useTodoStore((s) => s.setShowCompleted);
+  const requestDeleteConfirmation = useTodoStore(
+    (s) => s.requestDeleteConfirmation,
+  );
+  const undoLastComplete = useTodoStore((s) => s.undoLastComplete);
   const hydrateTodos = useTodoStore((s) => s.hydrateTodos);
 
   useEffect(() => {
     void hydrateTodos();
   }, [hydrateTodos]);
+
+  useEffect(() => {
+    if (!undoToast) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea') return;
+        e.preventDefault();
+        void undoLastComplete();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoToast, undoLastComplete]);
 
   return (
     <div className="h-full flex min-h-0 overflow-hidden">
@@ -54,6 +84,7 @@ export function TodoWorkspace() {
           {SMART_VIEWS.map((item) => {
             const Icon = item.icon;
             const active = planTab === 'tactical' && activeView === item.id;
+            const count = viewCounts[item.id];
             return (
               <button
                 key={item.id}
@@ -63,14 +94,19 @@ export function TodoWorkspace() {
                   setPlanTab('tactical');
                   void setView(item.id, null);
                 }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                   active
                     ? 'bg-elevated text-ink border border-strong'
                     : 'text-ink-secondary hover:text-ink hover:bg-elevated/50'
                 }`}
               >
-                <Icon size={15} strokeWidth={1.5} />
-                <span>{item.label}</span>
+                <span className="inline-flex items-center gap-2.5">
+                  <Icon size={15} strokeWidth={1.5} />
+                  <span>{item.label}</span>
+                </span>
+                {count > 0 && (
+                  <span className="text-[11px] text-ink-muted">{count}</span>
+                )}
               </button>
             );
           })}
@@ -153,55 +189,78 @@ export function TodoWorkspace() {
 
           {planTab === 'tactical' && (
             <div className="flex items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showCompleted}
-                  onChange={(e) => void setShowCompleted(e.target.checked)}
-                  className="rounded border-strong"
-                />
-                Show completed
-              </label>
+              {activeView === 'trash' && tasks.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="todo-empty-trash-btn"
+                  onClick={() =>
+                    requestDeleteConfirmation({
+                      kind: 'empty_trash',
+                      id: 'all',
+                      title: `${tasks.length} trashed task${tasks.length === 1 ? '' : 's'}`,
+                      permanent: true,
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs font-medium text-rose-400 hover:bg-rose-500/20"
+                >
+                  Empty Trash
+                </button>
+              )}
+              {activeView !== 'logbook' && activeView !== 'trash' && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showCompleted}
+                    onChange={(e) => void setShowCompleted(e.target.checked)}
+                    className="rounded border-strong"
+                  />
+                  Show completed
+                </label>
+              )}
 
-              <div className="inline-flex rounded-lg border border-subtle bg-surface p-0.5 text-xs">
-                <button
-                  type="button"
-                  data-testid="layout-list"
-                  onClick={() => setLayoutMode('list')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md ${
-                    layoutMode === 'list'
-                      ? 'bg-elevated text-ink'
-                      : 'text-ink-secondary hover:text-ink'
-                  }`}
-                >
-                  <List size={13} strokeWidth={1.5} />
-                  List
-                </button>
-                <button
-                  type="button"
-                  data-testid="layout-kanban"
-                  onClick={() => setLayoutMode('kanban')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md ${
-                    layoutMode === 'kanban'
-                      ? 'bg-elevated text-ink'
-                      : 'text-ink-secondary hover:text-ink'
-                  }`}
-                >
-                  <Kanban size={13} strokeWidth={1.5} />
-                  Kanban
-                </button>
-              </div>
+              {activeView !== 'logbook' && activeView !== 'trash' && (
+                <div className="inline-flex rounded-lg border border-subtle bg-surface p-0.5 text-xs">
+                  <button
+                    type="button"
+                    data-testid="layout-list"
+                    onClick={() => setLayoutMode('list')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md ${
+                      layoutMode === 'list'
+                        ? 'bg-elevated text-ink'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    <List size={13} strokeWidth={1.5} />
+                    List
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="layout-kanban"
+                    onClick={() => setLayoutMode('kanban')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md ${
+                      layoutMode === 'kanban'
+                        ? 'bg-elevated text-ink'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    <Kanban size={13} strokeWidth={1.5} />
+                    Kanban
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </header>
 
         {planTab === 'tactical' ? (
           <>
-            <QuickAddTask
-              defaultProject={activeView === 'project' ? activeProject : null}
-              strategicGoals={strategicGoals}
-            />
-            {layoutMode === 'list' ? (
+            {activeView !== 'logbook' && activeView !== 'trash' && (
+              <QuickAddTask
+                defaultProject={activeView === 'project' ? activeProject : null}
+                strategicGoals={strategicGoals}
+              />
+            )}
+            {layoutMode === 'list' || activeView === 'logbook' || activeView === 'trash' ? (
               <TodoListView tasks={tasks} strategicGoals={strategicGoals} />
             ) : (
               <TodoKanbanView tasks={tasks} strategicGoals={strategicGoals} />
@@ -223,6 +282,9 @@ export function TodoWorkspace() {
           </div>
         )}
       </div>
+
+      <TodoDeleteConfirmModal />
+      <TodoUndoToast />
     </div>
   );
 }

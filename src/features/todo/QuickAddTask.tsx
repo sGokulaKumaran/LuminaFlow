@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Bell, Calendar, Flag, Folder, Plus, Target } from 'lucide-react';
 import type { StrategicGoalDto, TaskPriority } from '../../lib/types';
 import { useTodoStore } from '../../stores/useTodoStore';
@@ -21,13 +21,18 @@ export function QuickAddTask({ defaultProject, strategicGoals }: QuickAddTaskPro
   const [tagsRaw, setTagsRaw] = useState('');
   const [showOptions, setShowOptions] = useState(false);
 
+  useEffect(() => {
+    setProjectName(defaultProject ?? '');
+  }, [defaultProject]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = title.trim();
     if (!trimmed) return;
 
+    const todayStr = new Date().toISOString().slice(0, 10);
     const effectiveDueDate =
-      dueDate || (activeView === 'today' ? new Date().toISOString().slice(0, 10) : '');
+      dueDate || (activeView === 'today' || reminderTime ? todayStr : '');
     const dueAt = effectiveDueDate ? `${effectiveDueDate}T23:59:59Z` : undefined;
     const reminderAt =
       reminderTime && effectiveDueDate

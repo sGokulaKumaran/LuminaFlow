@@ -83,7 +83,7 @@ impl DbState {
 }
 
 pub fn migrate_notes_soft_delete(conn: &Connection) -> Result<(), AppError> {
-    for table in ["notebooks", "sections", "pages"] {
+    for table in ["notebooks", "sections", "pages", "tasks"] {
         let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
         let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
         let mut has_deleted_at = false;

@@ -12,76 +12,13 @@ let seq = 1;
 const nextId = (prefix: string) => `${prefix}-${Date.now()}-${seq++}`;
 const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-let tasksStore: TaskDto[] = [
-  {
-    id: 'task-seed-1',
-    title: 'Review LuminaFlow architecture & milestones',
-    notes: 'Check Tactical & Strategic To-Do integration.',
-    status: 'todo',
-    priority: 1,
-    project_name: 'LuminaFlow',
-    is_inbox: false,
-    due_at: nowIso(),
-    reminder_at: null,
-    reminder_sent_at: null,
-    due_soon_sent_at: null,
-    completed_at: null,
-    strategic_goal_id: null,
-    sort_order: 0,
-    created_at: nowIso(),
-    updated_at: nowIso(),
-    subtasks: [
-      {
-        id: 'sub-seed-1',
-        task_id: 'task-seed-1',
-        title: 'Verify Smart Views & Kanban',
-        is_completed: false,
-        sort_order: 0,
-        created_at: nowIso(),
-      },
-    ],
-    tags: ['planning'],
-  },
-  {
-    id: 'task-seed-2',
-    title: 'Capture quick ideas in Inbox',
-    notes: '',
-    status: 'todo',
-    priority: 3,
-    project_name: null,
-    is_inbox: true,
-    due_at: null,
-    reminder_at: null,
-    reminder_sent_at: null,
-    due_soon_sent_at: null,
-    completed_at: null,
-    strategic_goal_id: null,
-    sort_order: 1,
-    created_at: nowIso(),
-    updated_at: nowIso(),
-    subtasks: [],
-    tags: [],
-  },
-];
+interface FallbackTaskRecord extends TaskDto {
+  deleted_at?: string | null;
+}
 
-let goalsStore: StrategicGoalDto[] = [
-  {
-    id: 'goal-seed-1',
-    title: 'Finish 3 LeetCode problems/week',
-    description: 'Stay sharp on algorithms and data structures.',
-    cadence: 'weekly',
-    target_count: 3,
-    unit: 'problems',
-    color: '#4F46E5',
-    digest_per_week: 3,
-    last_digest_at: null,
-    is_archived: false,
-    created_at: nowIso(),
-    updated_at: nowIso(),
-    current_period_count: 1,
-    pace_status: 'on_track',
-  },
-];
+let tasksStore: FallbackTaskRecord[] = [];
+
+let goalsStore: StrategicGoalDto[] = [];
 
 export function resetFallbackTodos(): void {
   tasksStore = [];
@@ -95,15 +32,31 @@ export function fallbackListTasks(
 ): TaskDto[] {
   const todayEnd = `${new Date().toISOString().slice(0, 10)}T23:59:59Z`;
   return tasksStore
-    .filter((t) => (includeCompleted ? true : t.status !== 'done'))
     .filter((t) => {
+      if (view === 'trash') return Boolean(t.deleted_at);
+      if (t.deleted_at) return false;
+      if (!includeCompleted && view !== 'logbook' && t.status === 'done') {
+        return false;
+      }
       if (view === 'inbox') return t.is_inbox;
       if (view === 'today') return t.due_at !== null && t.due_at <= todayEnd;
       if (view === 'upcoming') return t.due_at !== null;
       if (view === 'project') {
         return projectName ? t.project_name === projectName : t.project_name !== null;
       }
+      if (view === 'logbook') return t.status === 'done';
       return true;
+    })
+    .sort((a, b) => {
+      if (view === 'logbook') {
+        return (b.completed_at ?? b.updated_at).localeCompare(
+          a.completed_at ?? a.updated_at,
+        );
+      }
+      if (view === 'trash') {
+        return (b.deleted_at ?? '').localeCompare(a.deleted_at ?? '');
+      }
+      return 0;
     })
     .map((t) => ({ ...t, subtasks: [...t.subtasks], tags: [...t.tags] }));
 }
@@ -182,13 +135,30 @@ export function fallbackUpdateTask(id: string, input: UpdateTaskInput): TaskDto 
 }
 
 export function fallbackDeleteTask(id: string): void {
+  const now = nowIso();
+  tasksStore = tasksStore.map((t) => (t.id === id ? { ...t, deleted_at: now } : t));
+}
+
+export function fallbackRestoreTask(id: string): TaskDto {
+  const idx = tasksStore.findIndex((t) => t.id === id && t.deleted_at);
+  if (idx === -1) throw new Error(`Deleted task '${id}' not found`);
+  const restored = { ...tasksStore[idx], deleted_at: null };
+  tasksStore[idx] = restored;
+  return { ...restored, subtasks: [...restored.subtasks], tags: [...restored.tags] };
+}
+
+export function fallbackPermanentDeleteTask(id: string): void {
   tasksStore = tasksStore.filter((t) => t.id !== id);
+}
+
+export function fallbackEmptyTaskTrash(): void {
+  tasksStore = tasksStore.filter((t) => !t.deleted_at);
 }
 
 export function fallbackListProjects(): ProjectSummaryDto[] {
   const map = new Map<string, { active: number; total: number }>();
   for (const t of tasksStore) {
-    if (!t.project_name) continue;
+    if (t.deleted_at || !t.project_name) continue;
     const entry = map.get(t.project_name) ?? { active: 0, total: 0 };
     entry.total += 1;
     if (t.status !== 'done') entry.active += 1;

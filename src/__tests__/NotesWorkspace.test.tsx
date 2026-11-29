@@ -158,5 +158,11 @@ describe('NotesWorkspace & ExportModal integration', () => {
     });
     await user.click(screen.getByTestId('deleted-notes-close-btn'));
     expect(screen.getByTestId(`page-item-${pageId}`)).toBeInTheDocument();
+
+    // Open OneNote Keyboard Shortcuts modal
+    await user.click(screen.getByTestId('open-notes-shortcuts-btn'));
+    expect(await screen.findByTestId('notes-shortcuts-modal')).toBeInTheDocument();
+    await user.click(screen.getByTestId('notes-shortcuts-close'));
+    expect(screen.queryByTestId('notes-shortcuts-modal')).not.toBeInTheDocument();
   });
 });

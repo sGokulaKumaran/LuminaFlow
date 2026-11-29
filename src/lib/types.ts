@@ -176,7 +176,7 @@ export interface PageOrderUpdate {
 }
 
 export interface DeleteConfirmTarget {
-  kind: 'notebook' | 'section' | 'page';
+  kind: 'notebook' | 'section' | 'page' | 'trash';
   id: string;
   title: string;
   childSummary?: string;
@@ -224,7 +224,14 @@ export type InlineAiResponse =
 
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
 export type TaskPriority = 1 | 2 | 3 | 4;
-export type TaskView = 'inbox' | 'today' | 'upcoming' | 'project' | 'all';
+export type TaskView =
+  | 'inbox'
+  | 'today'
+  | 'upcoming'
+  | 'project'
+  | 'logbook'
+  | 'trash'
+  | 'all';
 export type StrategicCadence = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 export type PaceStatus = 'ahead' | 'on_track' | 'behind';
 

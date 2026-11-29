@@ -120,8 +120,13 @@ pub fn list_tasks_impl(
     let mut sql = String::from("SELECT id FROM tasks WHERE 1=1");
     let mut filter_param: Option<String> = None;
 
-    if !include_completed {
-        sql.push_str(" AND status != 'done'");
+    if view_name == "trash" {
+        sql.push_str(" AND deleted_at IS NOT NULL");
+    } else {
+        sql.push_str(" AND deleted_at IS NULL");
+        if !include_completed && view_name != "logbook" {
+            sql.push_str(" AND status != 'done'");
+        }
     }
 
     match view_name {
@@ -139,15 +144,23 @@ pub fn list_tasks_impl(
                 sql.push_str(" AND project_name IS NOT NULL");
             }
         }
+        "logbook" => sql.push_str(" AND status = 'done'"),
+        "trash" => {}
         "all" => {}
         other => {
             return Err(AppError::Validation(format!(
-                "Invalid task view '{other}': expected 'inbox', 'today', 'upcoming', 'project', or 'all'"
+                "Invalid task view '{other}': expected 'inbox', 'today', 'upcoming', 'project', 'logbook', 'trash', or 'all'"
             )));
         }
     }
 
-    sql.push_str(" ORDER BY priority ASC, CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, sort_order ASC, created_at DESC");
+    if view_name == "logbook" {
+        sql.push_str(" ORDER BY COALESCE(completed_at, updated_at) DESC");
+    } else if view_name == "trash" {
+        sql.push_str(" ORDER BY deleted_at DESC");
+    } else {
+        sql.push_str(" ORDER BY priority ASC, CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, sort_order ASC, created_at DESC");
+    }
 
     let mut stmt = conn.prepare(&sql)?;
     let ids: Vec<String> = match filter_param {
@@ -411,10 +424,38 @@ pub fn update_task_impl(
 }
 
 pub fn delete_task_impl(conn: &Connection, id: &str) -> Result<(), AppError> {
+    let now = now_utc_iso();
+    let affected = conn.execute(
+        "UPDATE tasks SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, &now],
+    )?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("Task '{id}' not found")));
+    }
+    Ok(())
+}
+
+pub fn restore_task_impl(conn: &Connection, id: &str) -> Result<TaskDto, AppError> {
+    let affected = conn.execute(
+        "UPDATE tasks SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+        params![id],
+    )?;
+    if affected == 0 {
+        return Err(AppError::NotFound(format!("Deleted task '{id}' not found")));
+    }
+    get_task_by_id(conn, id)
+}
+
+pub fn permanent_delete_task_impl(conn: &Connection, id: &str) -> Result<(), AppError> {
     let affected = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
     if affected == 0 {
         return Err(AppError::NotFound(format!("Task '{id}' not found")));
     }
+    Ok(())
+}
+
+pub fn empty_task_trash_impl(conn: &Connection) -> Result<(), AppError> {
+    conn.execute("DELETE FROM tasks WHERE deleted_at IS NOT NULL", [])?;
     Ok(())
 }
 
@@ -424,7 +465,7 @@ pub fn list_projects_impl(conn: &Connection) -> Result<Vec<ProjectSummaryDto>, A
                 SUM(CASE WHEN status != 'done' THEN 1 ELSE 0 END) AS active_count,
                 COUNT(*) AS total_count
          FROM tasks
-         WHERE project_name IS NOT NULL AND TRIM(project_name) != ''
+         WHERE deleted_at IS NULL AND project_name IS NOT NULL AND TRIM(project_name) != ''
          GROUP BY project_name
          ORDER BY project_name COLLATE NOCASE ASC",
     )?;

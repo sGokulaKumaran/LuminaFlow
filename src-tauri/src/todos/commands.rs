@@ -10,8 +10,9 @@ use super::strategic::{
     update_strategic_goal_impl,
 };
 use super::tasks::{
-    add_subtask_impl, create_task_impl, delete_subtask_impl, delete_task_impl, list_projects_impl,
-    list_tasks_impl, set_task_tags_impl, toggle_subtask_impl, update_task_impl,
+    add_subtask_impl, create_task_impl, delete_subtask_impl, delete_task_impl,
+    empty_task_trash_impl, list_projects_impl, list_tasks_impl, permanent_delete_task_impl,
+    restore_task_impl, set_task_tags_impl, toggle_subtask_impl, update_task_impl,
 };
 use super::types::{
     CreateStrategicGoalInput, CreateTaskInput, ProjectSummaryDto, StrategicCheckinDto,
@@ -55,6 +56,24 @@ pub fn update_task(
 pub fn delete_task(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
     let conn = state.conn()?;
     delete_task_impl(&conn, &id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn restore_task(state: State<'_, DbState>, id: String) -> Result<TaskDto, AppError> {
+    let conn = state.conn()?;
+    restore_task_impl(&conn, &id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn permanent_delete_task(state: State<'_, DbState>, id: String) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    permanent_delete_task_impl(&conn, &id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn empty_task_trash(state: State<'_, DbState>) -> Result<(), AppError> {
+    let conn = state.conn()?;
+    empty_task_trash_impl(&conn)
 }
 
 #[tauri::command(rename_all = "snake_case")]

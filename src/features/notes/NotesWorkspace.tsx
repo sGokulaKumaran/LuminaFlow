@@ -16,6 +16,7 @@ import {
   FilePlus,
   FileText,
   Hash,
+  Keyboard,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -31,6 +32,7 @@ import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { DeletedNotesModal } from './DeletedNotesModal';
 import { ExportModal } from './ExportModal';
 import { NoteContextMenu, type ContextMenuState } from './NoteContextMenu';
+import { NotesShortcutsModal } from './NotesShortcutsModal';
 import { TipTapEditor } from './TipTapEditor';
 
 interface PageTreeNode {
@@ -175,7 +177,9 @@ export function NotesWorkspace() {
     notebookId?: string;
   } | null>(null);
 
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [tagInput, setTagInput] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -183,6 +187,163 @@ export function NotesWorkspace() {
       void hydrateNotes();
     }
   }, [hydrated, hydrateNotes]);
+
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      const state = useNotesStore.getState();
+      if (
+        state.deleteConfirmTarget ||
+        state.deletedNotesModalOpen ||
+        state.exportModalOpen ||
+        shortcutsOpen
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = (e.key ?? '').toLowerCase();
+
+      if (mod && e.shiftKey && e.altKey && key === 'n') {
+        if (state.activeSectionId && state.activePageId) {
+          e.preventDefault();
+          void state.createPage(state.activeSectionId, state.activePageId, 'Subpage');
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && key === 'n') {
+        if (state.activeSectionId) {
+          e.preventDefault();
+          void state.createPage(state.activeSectionId, null, 'Untitled Page');
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && key === 't') {
+        if (state.activeNotebookId) {
+          e.preventDefault();
+          setNotebooksPaneCollapsed(false);
+          setCreatingSectionForNbId(state.activeNotebookId);
+          setNewSectionTitle('');
+        }
+        return;
+      }
+
+      if (mod && e.altKey && key === ']') {
+        if (state.activePageId) {
+          e.preventDefault();
+          void state.makeSubpage(state.activePageId);
+        }
+        return;
+      }
+
+      if (mod && e.altKey && key === '[') {
+        if (state.activePageId) {
+          e.preventDefault();
+          void state.promoteSubpage(state.activePageId);
+        }
+        return;
+      }
+
+      if (mod && e.shiftKey && (key === '*' || key === '8')) {
+        if (state.activePageId) {
+          e.preventDefault();
+          state.togglePageExpanded(state.activePageId);
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && key === 'e') {
+        e.preventDefault();
+        setPagesPaneCollapsed(false);
+        setTimeout(() => searchInputRef.current?.focus(), 0);
+        return;
+      }
+
+      if (mod && key === 'tab' && state.activeNotebookId) {
+        const secs = state.sectionsByNotebook[state.activeNotebookId] ?? [];
+        if (secs.length > 1 && state.activeSectionId) {
+          e.preventDefault();
+          const idx = secs.findIndex((s) => s.id === state.activeSectionId);
+          const nextIdx = e.shiftKey
+            ? (idx - 1 + secs.length) % secs.length
+            : (idx + 1) % secs.length;
+          void state.selectSection(secs[nextIdx].id, state.activeNotebookId);
+        }
+        return;
+      }
+
+      if (mod && (key === 'pagedown' || key === 'pageup') && state.activeSectionId) {
+        const secPages = state.pagesBySection[state.activeSectionId] ?? [];
+        if (secPages.length > 1 && state.activePageId) {
+          e.preventDefault();
+          const idx = secPages.findIndex((p) => p.id === state.activePageId);
+          const nextIdx =
+            key === 'pageup'
+              ? (idx - 1 + secPages.length) % secPages.length
+              : (idx + 1) % secPages.length;
+          void state.selectPage(secPages[nextIdx].id);
+        }
+        return;
+      }
+
+      if (e.key === '?' && !mod) {
+        const target = e.target as HTMLElement | null;
+        const tagName = target?.tagName?.toLowerCase();
+        if (
+          tagName !== 'input' &&
+          tagName !== 'textarea' &&
+          !target?.isContentEditable &&
+          !target?.closest('.ProseMirror')
+        ) {
+          e.preventDefault();
+          setShortcutsOpen(true);
+        }
+        return;
+      }
+
+      if (e.key === 'Delete' && !mod) {
+        const target = e.target as HTMLElement | null;
+        const tagName = target?.tagName?.toLowerCase();
+        if (
+          tagName === 'input' ||
+          tagName === 'textarea' ||
+          target?.isContentEditable ||
+          target?.closest('.ProseMirror')
+        ) {
+          return;
+        }
+        const pageRow = target?.closest('[data-testid^="page-item-"]');
+        const secRow = target?.closest('[data-testid^="section-item-"]');
+        const nbRow = target?.closest('[data-testid^="notebook-item-"]');
+        if (pageRow) {
+          const id = pageRow.getAttribute('data-testid')?.replace('page-item-', '');
+          const p = (state.pagesBySection[state.activeSectionId ?? ''] ?? []).find((x) => x.id === id);
+          if (p) {
+            e.preventDefault();
+            state.requestDeleteConfirmation({ kind: 'page', id: p.id, title: p.title || 'Untitled Page' });
+          }
+        } else if (secRow) {
+          const id = secRow.getAttribute('data-testid')?.replace('section-item-', '');
+          const s = (state.sectionsByNotebook[state.activeNotebookId ?? ''] ?? []).find((x) => x.id === id);
+          if (s) {
+            e.preventDefault();
+            state.requestDeleteConfirmation({ kind: 'section', id: s.id, title: s.title });
+          }
+        } else if (nbRow) {
+          const id = nbRow.getAttribute('data-testid')?.replace('notebook-item-', '');
+          const n = state.notebooks.find((x) => x.id === id);
+          if (n && state.notebooks.length > 1) {
+            e.preventDefault();
+            state.requestDeleteConfirmation({ kind: 'notebook', id: n.id, title: n.title });
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shortcutsOpen]);
 
   useEffect(() => {
     return () => {
@@ -984,6 +1145,7 @@ export function NotesWorkspace() {
                   className="pointer-events-none absolute left-2.5 text-ink-muted"
                 />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   data-testid="notes-search-input"
                   value={searchQuery}
@@ -1155,6 +1317,15 @@ export function NotesWorkspace() {
                   </span>
                   <button
                     type="button"
+                    data-testid="open-notes-shortcuts-btn"
+                    title="Keyboard Shortcuts"
+                    onClick={() => setShortcutsOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface px-2 py-1 text-xs text-ink-secondary hover:border-prism-cyan hover:text-ink transition-colors"
+                  >
+                    <Keyboard size={13} strokeWidth={1.5} />
+                  </button>
+                  <button
+                    type="button"
                     data-testid="open-export-modal-btn"
                     onClick={() => void openExportModal()}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-strong bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-prism-cyan transition-colors"
@@ -1259,6 +1430,10 @@ export function NotesWorkspace() {
       <ExportModal />
       <DeleteConfirmModal />
       <DeletedNotesModal />
+      <NotesShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
       <NoteContextMenu
         menu={contextMenu}
         onClose={() => setContextMenu(null)}

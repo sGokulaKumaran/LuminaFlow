@@ -26,7 +26,9 @@ export function DeleteConfirmModal() {
       ? 'Notebook'
       : target.kind === 'section'
         ? 'Section'
-        : 'Page';
+        : target.kind === 'trash'
+          ? 'Deleted Notes'
+          : 'Page';
 
   return (
     <div

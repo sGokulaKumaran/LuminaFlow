@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Calendar, Target } from 'lucide-react';
+import { Calendar, Check, Target, Trash2 } from 'lucide-react';
 import type { StrategicGoalDto, TaskDto, TaskStatus } from '../../lib/types';
 import { useTodoStore } from '../../stores/useTodoStore';
 
@@ -16,6 +16,8 @@ interface TodoKanbanViewProps {
 
 export function TodoKanbanView({ tasks, strategicGoals }: TodoKanbanViewProps) {
   const patchTask = useTodoStore((s) => s.patchTask);
+  const toggleTaskDone = useTodoStore((s) => s.toggleTaskDone);
+  const requestDeleteConfirmation = useTodoStore((s) => s.requestDeleteConfirmation);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   return (
@@ -61,13 +63,41 @@ export function TodoKanbanView({ tasks, strategicGoals }: TodoKanbanViewProps) {
                   data-testid={`kanban-card-${task.id}`}
                   className="rounded-lg border border-subtle bg-canvas p-3 space-y-2 cursor-grab active:cursor-grabbing hover:border-prism-cyan/60 transition-colors"
                 >
-                  <p
-                    className={`text-sm font-medium ${
-                      task.status === 'done' ? 'line-through text-ink-muted' : 'text-ink'
-                    }`}
-                  >
-                    {task.title}
-                  </p>
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-label={
+                        task.status === 'done'
+                          ? 'Mark task incomplete'
+                          : 'Mark task complete'
+                      }
+                      onClick={() => void toggleTaskDone(task)}
+                      className={`mt-0.5 h-4 w-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                        task.status === 'done'
+                          ? 'bg-prism-cyan border-prism-cyan text-canvas'
+                          : 'border-strong hover:border-prism-cyan'
+                      }`}
+                    >
+                      {task.status === 'done' && <Check size={10} strokeWidth={2.5} />}
+                    </button>
+                    <p
+                      className={`flex-1 text-sm font-medium ${
+                        task.status === 'done' ? 'line-through text-ink-muted' : 'text-ink'
+                      }`}
+                    >
+                      {task.title}
+                    </p>
+                    <button
+                      type="button"
+                      title="Delete task"
+                      onClick={() =>
+                        requestDeleteConfirmation({ id: task.id, title: task.title })
+                      }
+                      className="text-ink-muted hover:text-rose-400"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className="px-1.5 py-0.5 rounded bg-elevated border border-subtle text-ink-secondary">

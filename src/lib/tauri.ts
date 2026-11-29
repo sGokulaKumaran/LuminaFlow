@@ -67,9 +67,12 @@ import {
   fallbackCreateTask,
   fallbackDeleteSubtask,
   fallbackDeleteTask,
+  fallbackEmptyTaskTrash,
   fallbackListProjects,
   fallbackListStrategicGoals,
   fallbackListTasks,
+  fallbackPermanentDeleteTask,
+  fallbackRestoreTask,
   fallbackSetTaskTags,
   fallbackToggleSubtask,
   fallbackUpdateTask,
@@ -514,6 +517,29 @@ export async function deleteTask(id: string): Promise<void> {
     return;
   }
   await invoke<void>('delete_task', { id });
+}
+
+export async function restoreTask(id: string): Promise<TaskDto> {
+  if (!isTauriRuntime()) {
+    return fallbackRestoreTask(id);
+  }
+  return invoke<TaskDto>('restore_task', { id });
+}
+
+export async function permanentDeleteTask(id: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    fallbackPermanentDeleteTask(id);
+    return;
+  }
+  await invoke<void>('permanent_delete_task', { id });
+}
+
+export async function emptyTaskTrash(): Promise<void> {
+  if (!isTauriRuntime()) {
+    fallbackEmptyTaskTrash();
+    return;
+  }
+  await invoke<void>('empty_task_trash');
 }
 
 export async function listProjects(): Promise<ProjectSummaryDto[]> {

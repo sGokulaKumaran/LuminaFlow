@@ -13,6 +13,7 @@
 | T-001 | `[x]` | Tactical & Strategic To-Do Backend (Rust + SQLite) | None |
 | T-002 | `[x]` | Tactical To-Do UI (Smart Views, List & Kanban) | T-001 |
 | T-002A | `[x]` | OneNote Vertical Notebook UI & Soft-Delete Trash | T-001 |
+| T-002B | `[x]` | OneNote Shortcuts & To-Do UX Overhaul (Logbook, Undo, Trash) | T-001, T-002, T-002A |
 | T-003 | `[ ]` | Strategic Plan UI & Visual Graph Suite | T-001, T-002 |
 | T-004 | `[ ]` | Windows System Tray & Dual-Cadence Notification Scheduler | T-001 |
 | T-005 | `[ ]` | Credential Vault (`keyring`) & Hybrid Cloud AI Auto-Router (Rust) | T-001 |
@@ -59,6 +60,18 @@
 - **Acceptance Criteria:**
   - `cargo test` in `src-tauri/`, `npm test`, and `npm run build` pass with zero errors.
 - **Notes:** Completed 2026-11-28 — `cargo test` (20/20), `npm test` (27/27), and `npm run build` passed.
+
+### T-002B: OneNote Shortcuts & To-Do UX Overhaul (Logbook, Undo, Trash)
+- **Status:** `[x]` Done
+- **Depends On:** T-001, T-002, T-002A
+- **Context Pointers:** `src/features/notes/NotesWorkspace.tsx`, `src/features/notes/NotesShortcutsModal.tsx`, `src-tauri/src/db/schema.sql`, `src-tauri/src/todos/tasks.rs`, `src-tauri/src/todos/commands.rs`, `src/lib/todosFallback.ts`, `src/stores/useTodoStore.ts`, `src/features/todo/`
+- **Functionality & Scope:**
+  - Add OneNote keyboard shortcuts (`Ctrl+N`, `Ctrl+Shift+Alt+N`, `Ctrl+T`, `Ctrl+Alt+]`, `Ctrl+Alt+[`, `Ctrl+Shift+*`, `Ctrl+Tab`, `Ctrl+PageUp`/`Down`, `Ctrl+E`, `Delete`) + `?` Shortcuts cheatsheet modal in Notes.
+  - Remove hardcoded sample data (`Finish 3 LeetCode problems/week`, sample tasks) from `todosFallback.ts`; fix dark-mode `<select>` dropdowns and `QuickAddTask` stale project/reminder bugs.
+  - Add Things 3/Todoist-style **Logbook** view + bottom-left **Undo toast** (`Ctrl+Z`), plus Confirmation Dialog + SQLite soft-delete **Trash** view (`Restore`, `Delete Permanently`, `Empty Trash`), overdue badges, inline tag removal, and Kanban card actions.
+- **Acceptance Criteria:**
+  - `cargo test` in `src-tauri/`, `npm test`, and `npm run build` pass with zero errors.
+- **Notes:** Completed 2026-11-28 — `cargo test` (20/20), `npm test` (28/28), and `npm run build` passed.
 
 ### T-003: Strategic Plan UI & Visual Graph Suite
 - **Status:** `[ ]` Pending

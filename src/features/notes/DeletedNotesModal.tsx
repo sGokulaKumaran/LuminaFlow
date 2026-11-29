@@ -10,7 +10,6 @@ export function DeletedNotesModal() {
   const requestDeleteConfirmation = useNotesStore(
     (s) => s.requestDeleteConfirmation,
   );
-  const emptyDeletedNotes = useNotesStore((s) => s.emptyDeletedNotes);
 
   useEffect(() => {
     if (!open) return;
@@ -64,7 +63,14 @@ export function DeletedNotesModal() {
               <button
                 type="button"
                 data-testid="empty-trash-btn"
-                onClick={() => void emptyDeletedNotes()}
+                onClick={() =>
+                  requestDeleteConfirmation({
+                    kind: 'trash',
+                    id: 'all',
+                    title: `${totalCount} deleted item${totalCount === 1 ? '' : 's'}`,
+                    permanent: true,
+                  })
+                }
                 className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-400 hover:bg-rose-500/20"
               >
                 Empty Trash

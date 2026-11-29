@@ -1029,6 +1029,10 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     const target = get().deleteConfirmTarget;
     if (!target) return;
     set({ deleteConfirmTarget: null });
+    if (target.kind === 'trash') {
+      await get().emptyDeletedNotes();
+      return;
+    }
     if (target.permanent) {
       if (target.kind === 'notebook') {
         await permanentDeleteNotebook(target.id);

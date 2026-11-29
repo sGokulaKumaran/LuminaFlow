@@ -5,8 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   Plus,
+  RotateCcw,
   Target,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { StrategicGoalDto, TaskDto, TaskPriority, TaskStatus } from '../../lib/types';
 import { useTodoStore } from '../../stores/useTodoStore';
@@ -24,11 +26,13 @@ interface TodoListViewProps {
 }
 
 export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
+  const activeView = useTodoStore((s) => s.activeView);
   const expandedTaskId = useTodoStore((s) => s.expandedTaskId);
   const setExpandedTaskId = useTodoStore((s) => s.setExpandedTaskId);
   const toggleTaskDone = useTodoStore((s) => s.toggleTaskDone);
   const patchTask = useTodoStore((s) => s.patchTask);
-  const removeTask = useTodoStore((s) => s.removeTask);
+  const requestDeleteConfirmation = useTodoStore((s) => s.requestDeleteConfirmation);
+  const restoreDeletedTask = useTodoStore((s) => s.restoreDeletedTask);
   const createSubtask = useTodoStore((s) => s.createSubtask);
   const flipSubtask = useTodoStore((s) => s.flipSubtask);
   const removeSubtask = useTodoStore((s) => s.removeSubtask);
@@ -38,24 +42,39 @@ export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
   const [tagDraft, setTagDraft] = useState('');
 
   if (tasks.length === 0) {
+    const emptyTitle =
+      activeView === 'logbook'
+        ? 'Logbook is empty'
+        : activeView === 'trash'
+          ? 'Trash is empty'
+          : 'No tasks in this view';
+    const emptyHint =
+      activeView === 'logbook'
+        ? 'Completed tasks appear here so you can review or restore them anytime.'
+        : activeView === 'trash'
+          ? 'Deleted tasks are kept here until you restore or permanently delete them.'
+          : 'Use the quick-add bar above to capture a tactical task.';
     return (
       <div
         data-testid="todo-empty-state"
         className="rounded-xl border border-subtle bg-surface p-10 text-center space-y-1.5"
       >
-        <p className="text-sm font-medium text-ink">No tasks in this view</p>
-        <p className="text-xs text-ink-secondary">
-          Use the quick-add bar above to capture a tactical task.
-        </p>
+        <p className="text-sm font-medium text-ink">{emptyTitle}</p>
+        <p className="text-xs text-ink-secondary">{emptyHint}</p>
       </div>
     );
   }
+
+  const todayStr = new Date().toISOString().slice(0, 10);
 
   return (
     <div data-testid="todo-list-view" className="space-y-2">
       {tasks.map((task) => {
         const isExpanded = expandedTaskId === task.id;
         const isDone = task.status === 'done';
+        const isTrash = activeView === 'trash';
+        const isOverdue =
+          !isDone && !isTrash && task.due_at !== null && task.due_at.slice(0, 10) < todayStr;
         const linkedGoal = strategicGoals.find((g) => g.id === task.strategic_goal_id);
         const completedSubtasks = task.subtasks.filter((s) => s.is_completed).length;
 
@@ -67,18 +86,20 @@ export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
           >
             {/* Compact Things 3-style Row */}
             <div className="px-3.5 py-2.5 flex items-center gap-3">
-              <button
-                type="button"
-                aria-label={isDone ? 'Mark task incomplete' : 'Mark task complete'}
-                onClick={() => void toggleTaskDone(task)}
-                className={`h-4 w-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                  isDone
-                    ? 'bg-prism-cyan border-prism-cyan text-canvas'
-                    : 'border-strong hover:border-prism-cyan'
-                }`}
-              >
-                {isDone && <Check size={11} strokeWidth={2.5} />}
-              </button>
+              {!isTrash && (
+                <button
+                  type="button"
+                  aria-label={isDone ? 'Mark task incomplete' : 'Mark task complete'}
+                  onClick={() => void toggleTaskDone(task)}
+                  className={`h-4 w-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                    isDone
+                      ? 'bg-prism-cyan border-prism-cyan text-canvas'
+                      : 'border-strong hover:border-prism-cyan'
+                  }`}
+                >
+                  {isDone && <Check size={11} strokeWidth={2.5} />}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -118,9 +139,20 @@ export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
                 )}
 
                 {task.due_at && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] ${
+                      isOverdue ? 'text-rose-400 font-medium' : 'text-ink-secondary'
+                    }`}
+                  >
                     <Calendar size={11} strokeWidth={1.5} />
                     {task.due_at.slice(0, 10)}
+                    {isOverdue && ' (Overdue)'}
+                  </span>
+                )}
+
+                {activeView === 'logbook' && task.completed_at && (
+                  <span className="text-[11px] text-ink-muted">
+                    Done {task.completed_at.slice(0, 10)}
                   </span>
                 )}
 
@@ -132,14 +164,43 @@ export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
                   P{task.priority}
                 </span>
 
-                <button
-                  type="button"
-                  aria-label="Expand task details"
-                  onClick={() => setExpandedTaskId(isExpanded ? null : task.id)}
-                  className="p-1 text-ink-muted hover:text-ink"
-                >
-                  {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                </button>
+                {isTrash ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid={`restore-task-${task.id}`}
+                      onClick={() => void restoreDeletedTask(task.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-strong bg-canvas px-2 py-1 text-[11px] font-medium text-ink hover:border-prism-cyan"
+                    >
+                      <RotateCcw size={11} />
+                      Restore
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`perm-delete-task-${task.id}`}
+                      onClick={() =>
+                        requestDeleteConfirmation({
+                          id: task.id,
+                          title: task.title,
+                          permanent: true,
+                        })
+                      }
+                      className="p-1 text-ink-muted hover:text-rose-400"
+                      title="Delete Permanently"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="Expand task details"
+                    onClick={() => setExpandedTaskId(isExpanded ? null : task.id)}
+                    className="p-1 text-ink-muted hover:text-ink"
+                  >
+                    {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -299,9 +360,22 @@ export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
                     {task.tags.map((tag) => (
                       <span
                         key={tag}
-                        className="px-2 py-0.5 rounded-full text-[11px] bg-elevated border border-subtle text-ink-secondary"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-elevated border border-subtle text-ink-secondary"
                       >
-                        #{tag}
+                        <span>#{tag}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove tag ${tag}`}
+                          onClick={() =>
+                            void updateTags(
+                              task.id,
+                              task.tags.filter((t) => t !== tag),
+                            )
+                          }
+                          className="text-ink-muted hover:text-rose-400"
+                        >
+                          <X size={10} />
+                        </button>
                       </span>
                     ))}
                     <input
@@ -322,7 +396,10 @@ export function TodoListView({ tasks, strategicGoals }: TodoListViewProps) {
 
                   <button
                     type="button"
-                    onClick={() => void removeTask(task.id)}
+                    data-testid={`delete-task-${task.id}`}
+                    onClick={() =>
+                      requestDeleteConfirmation({ id: task.id, title: task.title })
+                    }
                     className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs text-rose-400 hover:bg-rose-500/10 transition-colors"
                   >
                     <Trash2 size={12} />

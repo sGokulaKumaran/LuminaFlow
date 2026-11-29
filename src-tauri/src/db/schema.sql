@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     completed_at TEXT NULL,
     strategic_goal_id TEXT NULL REFERENCES strategic_goals(id) ON DELETE SET NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
