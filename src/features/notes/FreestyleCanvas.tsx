@@ -406,6 +406,7 @@ function FreestyleCanvasInner({
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const lastPageIdRef = useRef(pageId);
+  const lastEmittedJsonRef = useRef(contentJson);
   const docRef = useRef(doc);
   docRef.current = doc;
   const activeContainerIdRef = useRef(activeContainerId);
@@ -421,12 +422,38 @@ function FreestyleCanvasInner({
   useEffect(() => {
     if (lastPageIdRef.current !== pageId) {
       lastPageIdRef.current = pageId;
+      lastEmittedJsonRef.current = contentJson;
       const parsed = parseCanvasDoc(contentJson);
       setDoc(parsed);
       setActiveContainerId(parsed.containers[0]?.id ?? null);
       setAutoFocusContainerId(null);
       setSelectedShapeId(null);
+      setHistorySyncVersion((v) => v + 1);
       setCanvasMenu(null);
+      setHistoryTick((t) => t + 1);
+      return;
+    }
+
+    // External update on the SAME page (e.g. Structure Note / Insert into Active Note)
+    if (contentJson !== lastEmittedJsonRef.current) {
+      const beforeJson = JSON.stringify(docRef.current);
+      if (beforeJson !== contentJson) {
+        const stack = getPageHistory(pageId);
+        stack.past.push({
+          docJson: beforeJson,
+          activeContainerId: activeContainerIdRef.current,
+        });
+        if (stack.past.length > MAX_HISTORY_STEPS) {
+          stack.past.shift();
+        }
+        stack.future = [];
+        stack.lastCoalesceAt = 0;
+      }
+      lastEmittedJsonRef.current = contentJson;
+      const parsed = parseCanvasDoc(contentJson);
+      setDoc(parsed);
+      setActiveContainerId(parsed.containers[0]?.id ?? null);
+      setHistorySyncVersion((v) => v + 1);
       setHistoryTick((t) => t + 1);
     }
   }, [pageId, contentJson]);
@@ -441,6 +468,7 @@ function FreestyleCanvasInner({
       },
     ) => {
       const nextJson = JSON.stringify(next);
+      lastEmittedJsonRef.current = nextJson;
       if (!options?.skipHistory) {
         const beforeJson = JSON.stringify(options?.beforeDoc ?? docRef.current);
         if (beforeJson !== nextJson) {

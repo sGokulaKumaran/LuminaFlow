@@ -34,7 +34,12 @@ import {
 } from './notesFallback';
 import type {
   AiStreamEvent,
+  AiSystemStatusDto,
   AppSettingsDto,
+  LocalAiConfigDto,
+  LocalAiStatusDto,
+  LocalHealthResultDto,
+  ProviderKeyStatusDto,
   CreateNotebookInput,
   CreatePageInput,
   CreateSectionInput,
@@ -44,7 +49,6 @@ import type {
   ExportResultDto,
   InlineAiAction,
   InlineAiResponse,
-  InlineAiResultDto,
   NotebookDto,
   NoteSearchResultDto,
   PageDetailDto,
@@ -459,31 +463,145 @@ export async function exportNotes(
   return fallbackExportNotes(input);
 }
 
+function stripThinkTags(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+}
+
+function buildBrowserInlinePrompt(action: InlineAiAction, text: string): {
+  system: string;
+  user: string;
+} {
+  if (action === 'structure' || action === 'rewrite') {
+    return {
+      system: `You are LuminaFlow, an expert note organizer.
+Convert messy, unstructured notes into a clean, readable Markdown document.
+Rules:
+- Group related ideas under clear ## Section Headings.
+- Use bullet points (- **Topic:** detail) for facts and notes.
+- Turn every task, reminder, or follow-up into a checkbox (- [ ] Task).
+- Keep ALL original facts, names, numbers, and dates. Never invent details.
+- Output ONLY the structured Markdown note (no intro or outro text).
+
+Example input:
+call john tmrw about budget 5k need to finish slides by fri also check server logs cpu high
+
+Example output:
+## Key Notes
+- **Budget:** Discuss $5k budget with John
+- **Server Issue:** High CPU usage observed in logs
+
+## Action Items
+- [ ] Call John tomorrow about the $5k budget
+- [ ] Finish slides by Friday
+- [ ] Check server logs for high CPU usage`,
+      user: `Structure these messy notes cleanly:\n\n${text}`,
+    };
+  }
+  if (action === 'structure_meeting') {
+    return {
+      system:
+        'You are LuminaFlow, an expert meeting note organizer. Convert raw meeting notes into clean Markdown with ## Summary, ## Key Decisions & Discussion (- **Topic:** detail), and ## Action Items (- [ ] Task). Preserve all facts and output ONLY the structured Markdown.',
+      user: `Organize these meeting notes:\n\n${text}`,
+    };
+  }
+  if (action === 'structure_study') {
+    return {
+      system:
+        'You are LuminaFlow, an expert study note organizer. Convert raw study notes into clean Markdown with ## Core Concepts (- **Term:** explanation), ## Key Takeaways (bullets), and ## Review Checklist (- [ ] topic). Preserve all facts and output ONLY the structured Markdown.',
+      user: `Organize these study notes:\n\n${text}`,
+    };
+  }
+  if (action === 'structure_checklist' || action === 'extract_todos') {
+    return {
+      system:
+        'You are LuminaFlow, an expert task extractor. Convert messy notes into a clean, prioritized Markdown checklist grouped under ## High Priority and ## Tasks using `- [ ] Actionable task` items. Output ONLY the Markdown checklist.',
+      user: `Turn these notes into an actionable checklist:\n\n${text}`,
+    };
+  }
+  return {
+    system:
+      'You are LuminaFlow, a concise private assistant. Summarize the text into clear, short bullet points with **bold** lead-ins.',
+    user: `Summarize this cleanly:\n\n${text}`,
+  };
+}
+
 export async function runInlineAiAction(params: {
   action: InlineAiAction;
   text: string;
   page_id?: string;
+  enableLocal?: boolean;
+  enableOnlyLocal?: boolean;
+  localPort?: number;
   onEvent?: (event: AiStreamEvent) => void;
 }): Promise<InlineAiResponse> {
   if (!isTauriRuntime()) {
-    return {
-      status: 'deferred_m6',
-      message: 'AI Auto-Router wires in M6',
-    };
+    if (import.meta.env.MODE === 'test') {
+      return {
+        status: 'deferred_m6',
+        message: 'AI Auto-Router wires in M6',
+      };
+    }
+    try {
+      const prompt = buildBrowserInlinePrompt(params.action, params.text);
+      const resp = await fetch('/llama-api/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'Qwen3.5-0.8B-LuminaFlow-FT.gguf',
+          temperature: 0.3,
+          stream: false,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: prompt.system },
+            { role: 'user', content: prompt.user },
+          ],
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Local Qwen server HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = data.choices?.[0]?.message?.content ?? '';
+      return {
+        status: 'completed',
+        result: {
+          action: params.action,
+          text: stripThinkTags(raw),
+          provider: 'local-qwen-3.5-0.8b',
+          is_local: true,
+        },
+      };
+    } catch {
+      return {
+        status: 'deferred_m6',
+        message:
+          'Local Qwen 3.5 0.8B server is not reachable on port 11435. Start it in Settings.',
+      };
+    }
   }
 
   try {
-    const channel = new Channel<AiStreamEvent>();
-    if (params.onEvent) {
-      channel.onmessage = params.onEvent;
-    }
-    const result = await invoke<InlineAiResultDto>('run_inline_ai_action', {
-      action: params.action,
-      text: params.text,
-      page_id: params.page_id,
-      channel,
-    });
-    return { status: 'completed', result };
+    const result = await invoke<{ text: string; provider: string }>(
+      'ai_inline_action',
+      {
+        action: params.action,
+        text: params.text,
+        enableLocal: params.enableLocal ?? true,
+        enableOnlyLocal: params.enableOnlyLocal ?? true,
+        localPort: params.localPort ?? 11435,
+      },
+    );
+    return {
+      status: 'completed',
+      result: {
+        action: params.action,
+        text: result.text,
+        provider: result.provider,
+        is_local: result.provider.startsWith('local'),
+      },
+    };
   } catch (err) {
     const msg =
       err instanceof Error
@@ -491,16 +609,211 @@ export async function runInlineAiAction(params: {
         : typeof err === 'object' && err !== null && 'message' in err
           ? String((err as { message: unknown }).message)
           : String(err);
-    if (
-      /not found|unknown command|Command .* not found/i.test(msg)
-    ) {
+    if (/not found|unknown command|Command .* not found/i.test(msg)) {
       return {
         status: 'deferred_m6',
-        message: 'AI Auto-Router wires in M6',
+        message: 'Install LuminaFlow (Qwen 3.5 0.8B) in Settings to use Inline AI.',
       };
     }
     throw err;
   }
+}
+
+export const DEFAULT_LOCAL_AI_CONFIG: LocalAiConfigDto = {
+  active_model: 'Qwen3.5-0.8B-LuminaFlow-FT.gguf',
+  system_prompt:
+    'You are LuminaFlow, the friendly built-in private AI assistant inside the LuminaFlow desktop workspace (Notes, To-Dos, and Planning). Your name is LuminaFlow. Be natural, warm, and concise in casual chat. When asked to structure messy notes or make a plan, use clean Markdown (## Headings, bullet points, and - [ ] checklists). Only emit [[ACTION:CREATE_TODO|title=...|priority=p2|notes=...]] or [[ACTION:CREATE_NOTE|title=...|content=...]] when the user explicitly asks to create or save a To-Do or Note.',
+  temperature: 0.4,
+  context_size: 4096,
+  auto_start: true,
+};
+
+let fallbackLocalConfig: LocalAiConfigDto = { ...DEFAULT_LOCAL_AI_CONFIG };
+
+export async function aiGetLocalConfig(): Promise<LocalAiConfigDto> {
+  if (!isTauriRuntime()) {
+    return { ...fallbackLocalConfig };
+  }
+  return invoke<LocalAiConfigDto>('ai_get_local_config');
+}
+
+export async function aiUpdateLocalConfig(
+  config: LocalAiConfigDto,
+): Promise<LocalAiConfigDto> {
+  if (!isTauriRuntime()) {
+    fallbackLocalConfig = { ...config };
+    return { ...fallbackLocalConfig };
+  }
+  return invoke<LocalAiConfigDto>('ai_update_local_config', { config });
+}
+
+export async function aiTestLocalConnection(
+  localPort = 11435,
+): Promise<LocalHealthResultDto> {
+  if (!isTauriRuntime()) {
+    if (import.meta.env.MODE === 'test') {
+      return {
+        healthy: true,
+        latency_ms: 12,
+        message: `Connected (preview) on 127.0.0.1:${localPort}`,
+      };
+    }
+    const started = performance.now();
+    try {
+      const resp = await fetch('/llama-api/health');
+      const latency = Math.round(performance.now() - started);
+      if (resp.ok) {
+        return {
+          healthy: true,
+          latency_ms: latency,
+          message: `Connected to Qwen 3.5 0.8B on 127.0.0.1:${localPort}`,
+        };
+      }
+      return {
+        healthy: false,
+        latency_ms: latency,
+        message: `Server returned HTTP ${resp.status}`,
+      };
+    } catch {
+      return {
+        healthy: false,
+        latency_ms: 0,
+        message: `Not reachable on 127.0.0.1:${localPort}`,
+      };
+    }
+  }
+  return invoke<LocalHealthResultDto>('ai_test_local_connection', { localPort });
+}
+
+export async function aiImportLocalModel(
+  sourcePath: string,
+  localPort = 11435,
+): Promise<LocalAiStatusDto> {
+  if (!isTauriRuntime()) {
+    throw new Error('Importing a .gguf model requires the desktop Tauri app.');
+  }
+  return invoke<LocalAiStatusDto>('ai_import_local_model', {
+    sourcePath,
+    localPort,
+  });
+}
+
+export async function aiOpenModelsFolder(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('ai_open_models_folder');
+}
+
+export async function aiGetStatus(localPort = 11435): Promise<AiSystemStatusDto> {
+  if (!isTauriRuntime()) {
+    let running = false;
+    if (import.meta.env.MODE !== 'test') {
+      try {
+        const resp = await fetch('/llama-api/health');
+        running = resp.ok;
+      } catch {
+        running = false;
+      }
+    }
+    return {
+      local: {
+        binary_installed: running,
+        model_installed: running,
+        server_running: running,
+        port: localPort,
+        active_model: running ? 'Qwen3.5-0.8B-LuminaFlow-FT.gguf' : null,
+        models_dir: '%APPDATA%\\LuminaFlow\\models',
+        available_models: running ? ['Qwen3.5-0.8B-LuminaFlow-FT.gguf'] : [],
+      },
+      cloud_providers: [
+        { provider: 'gemini', configured: false },
+        { provider: 'openrouter', configured: false },
+        { provider: 'nvidia_nim', configured: false },
+        { provider: 'grok', configured: false },
+      ],
+    };
+  }
+  return invoke<AiSystemStatusDto>('ai_get_status', { localPort });
+}
+
+export async function aiInstallLocalModel(
+  localPort = 11435,
+): Promise<LocalAiStatusDto> {
+  if (!isTauriRuntime()) {
+    throw new Error('Local model installation requires the desktop Tauri app.');
+  }
+  return invoke<LocalAiStatusDto>('ai_install_local_model', { localPort });
+}
+
+export async function aiStartLocalServer(
+  localPort = 11435,
+  modelName?: string,
+): Promise<LocalAiStatusDto> {
+  if (!isTauriRuntime()) {
+    throw new Error('Local server requires the desktop Tauri app.');
+  }
+  return invoke<LocalAiStatusDto>('ai_start_local_server', {
+    localPort,
+    modelName: modelName ?? null,
+  });
+}
+
+export async function aiStopLocalServer(
+  localPort = 11435,
+): Promise<LocalAiStatusDto> {
+  if (!isTauriRuntime()) {
+    throw new Error('Local server requires the desktop Tauri app.');
+  }
+  return invoke<LocalAiStatusDto>('ai_stop_local_server', { localPort });
+}
+
+export async function aiSetApiKey(
+  provider: string,
+  apiKey: string,
+): Promise<ProviderKeyStatusDto[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { provider: 'gemini', configured: provider === 'gemini' && !!apiKey },
+      { provider: 'openrouter', configured: provider === 'openrouter' && !!apiKey },
+      { provider: 'nvidia_nim', configured: provider === 'nvidia_nim' && !!apiKey },
+      { provider: 'grok', configured: provider === 'grok' && !!apiKey },
+    ];
+  }
+  return invoke<ProviderKeyStatusDto[]>('ai_set_api_key', {
+    provider,
+    apiKey,
+  });
+}
+
+export async function aiDeleteApiKey(
+  provider: string,
+): Promise<ProviderKeyStatusDto[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { provider: 'gemini', configured: false },
+      { provider: 'openrouter', configured: false },
+      { provider: 'nvidia_nim', configured: false },
+      { provider: 'grok', configured: false },
+    ];
+  }
+  return invoke<ProviderKeyStatusDto[]>('ai_delete_api_key', { provider });
+}
+
+export async function aiChatStream(
+  messages: Array<{ role: string; content: string }>,
+  enableLocal: boolean,
+  enableOnlyLocal: boolean,
+  localPort: number,
+  onEvent: (event: AiStreamEvent) => void,
+): Promise<string> {
+  const channel = new Channel<AiStreamEvent>();
+  channel.onmessage = onEvent;
+  return invoke<string>('ai_chat_stream', {
+    messages,
+    enableLocal,
+    enableOnlyLocal,
+    localPort,
+    onEvent: channel,
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -999,10 +999,14 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
   triggerInlineAiAction: async (action, text, pageId) => {
     useAppStore.getState().setAiStatus('thinking');
     try {
+      const { settings } = useAppStore.getState();
       const response = await runInlineAiAction({
         action,
         text,
         page_id: pageId,
+        enableLocal: true,
+        enableOnlyLocal: true,
+        localPort: settings.llama_server_port || 11435,
       });
       if (response.status === 'deferred_m6') {
         set({

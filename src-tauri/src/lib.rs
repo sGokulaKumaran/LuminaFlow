@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod db;
 pub mod error;
 pub mod notes;
@@ -18,9 +19,36 @@ pub fn run() {
             let db_path = data_dir.join("luminaflow.db");
             let db_state = DbState::open(&db_path)?;
             app.manage(db_state);
+            let ai_state = ai::router::AiRouterState::default();
+            // Auto-start local Qwen 3.5 0.8B sidecar if installed and enabled
+            let local_cfg = ai::local_sidecar::load_local_config();
+            if local_cfg.auto_start {
+                let status = ai::local_sidecar::get_local_status(&ai_state.sidecar, 11435);
+                if status.binary_installed && status.model_installed && !status.server_running {
+                    let _ = ai::local_sidecar::start_server(
+                        &ai_state.sidecar,
+                        11435,
+                        Some(&local_cfg.active_model),
+                    );
+                }
+            }
+            app.manage(ai_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ai::ai_get_status,
+            ai::ai_get_local_config,
+            ai::ai_update_local_config,
+            ai::ai_test_local_connection,
+            ai::ai_import_local_model,
+            ai::ai_open_models_folder,
+            ai::ai_install_local_model,
+            ai::ai_start_local_server,
+            ai::ai_stop_local_server,
+            ai::ai_set_api_key,
+            ai::ai_delete_api_key,
+            ai::ai_chat_stream,
+            ai::ai_inline_action,
             db::get_settings,
             db::update_settings,
             notes::list_notebooks,

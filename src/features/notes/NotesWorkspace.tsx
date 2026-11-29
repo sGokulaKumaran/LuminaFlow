@@ -25,11 +25,17 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
-import type { PageOrderUpdate, PageSummaryDto } from '../../lib/types';
+import type {
+  InlineAiAction,
+  PageOrderUpdate,
+  PageSummaryDto,
+} from '../../lib/types';
+import { useAiStore } from '../../stores/useAiStore';
 import { useNotesStore } from '../../stores/useNotesStore';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { DeletedNotesModal } from './DeletedNotesModal';
@@ -178,6 +184,28 @@ export function NotesWorkspace() {
 
   const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
   const [renamePageTitle, setRenamePageTitle] = useState('');
+  const [isStructuring, setIsStructuring] = useState(false);
+  const [structureMenuOpen, setStructureMenuOpen] = useState(false);
+
+  const handleStructureNote = async (
+    styleAction: InlineAiAction = 'structure',
+  ) => {
+    if (isStructuring) return;
+    setStructureMenuOpen(false);
+    setIsStructuring(true);
+    try {
+      await useNotesStore.getState().flushPendingSave();
+      const latestPage = useNotesStore.getState().activePage;
+      const raw = latestPage?.plain_text.trim() ?? '';
+      if (!latestPage || !raw) return;
+      const res = await triggerInlineAiAction(styleAction, raw, latestPage.id);
+      if (res?.text) {
+        await useAiStore.getState().replaceActiveNoteWithStructured(res.text);
+      }
+    } finally {
+      setIsStructuring(false);
+    }
+  };
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [dragState, setDragState] = useState<{
@@ -1405,6 +1433,62 @@ export function NotesWorkspace() {
                   >
                     <Keyboard size={13} strokeWidth={1.5} />
                   </button>
+                  <div className="relative inline-flex items-center">
+                    <button
+                      type="button"
+                      data-testid="structure-note-btn"
+                      disabled={isStructuring}
+                      title="Structure messy note in-place with offline Qwen 3.5 0.8B (Ctrl+Z to undo)"
+                      onClick={() => void handleStructureNote('structure')}
+                      className="inline-flex items-center gap-1.5 rounded-l-lg border border-prism-cyan/40 bg-prism-indigo/15 px-2.5 py-1 text-xs font-medium text-ink hover:border-prism-cyan disabled:opacity-60 transition-colors"
+                    >
+                      <Sparkles
+                        size={13}
+                        strokeWidth={1.5}
+                        className={`text-prism-cyan ${isStructuring ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {isStructuring ? 'Structuring...' : 'Structure Note'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="structure-note-menu-btn"
+                      disabled={isStructuring}
+                      title="Choose structuring style"
+                      onClick={() => setStructureMenuOpen((v) => !v)}
+                      className="inline-flex items-center rounded-r-lg border border-l-0 border-prism-cyan/40 bg-prism-indigo/15 px-1.5 py-1 text-ink-secondary hover:border-prism-cyan hover:text-ink disabled:opacity-60 transition-colors"
+                    >
+                      <ChevronDown size={13} />
+                    </button>
+                    {structureMenuOpen && (
+                      <div
+                        data-testid="structure-note-menu"
+                        className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-strong bg-surface p-1 shadow-2xl text-xs"
+                      >
+                        {(
+                          [
+                            { id: 'structure', label: 'Clean Outline' },
+                            { id: 'structure_meeting', label: 'Meeting Notes' },
+                            { id: 'structure_study', label: 'Study Notes' },
+                            {
+                              id: 'structure_checklist',
+                              label: 'Action Checklist',
+                            },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => void handleStructureNote(opt.id)}
+                            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-elevated hover:text-prism-cyan"
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     data-testid="open-export-modal-btn"

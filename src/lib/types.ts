@@ -246,12 +246,64 @@ export interface ExportNotesInput {
   dest_path?: string;
 }
 
-export type InlineAiAction = 'rewrite' | 'summarize' | 'extract_todos';
+export type InlineAiAction =
+  | 'structure'
+  | 'structure_meeting'
+  | 'structure_study'
+  | 'structure_checklist'
+  | 'rewrite'
+  | 'summarize'
+  | 'extract_todos';
 
 export interface AiStreamEvent {
   type: string;
   delta?: string;
+  provider?: string;
   message?: string;
+}
+
+export interface LocalAiConfigDto {
+  active_model: string;
+  system_prompt: string;
+  temperature: number;
+  context_size: number;
+  auto_start: boolean;
+}
+
+export interface LocalHealthResultDto {
+  healthy: boolean;
+  latency_ms: number;
+  message: string;
+}
+
+export interface LocalAiStatusDto {
+  binary_installed: boolean;
+  model_installed: boolean;
+  server_running: boolean;
+  port: number;
+  active_model: string | null;
+  models_dir: string;
+  available_models: string[];
+}
+
+export interface ProviderKeyStatusDto {
+  provider: string;
+  configured: boolean;
+}
+
+export interface AiSystemStatusDto {
+  local: LocalAiStatusDto;
+  cloud_providers: ProviderKeyStatusDto[];
+}
+
+export interface AiActionProposal {
+  id: string;
+  kind: 'create_todo' | 'create_note';
+  title: string;
+  priority?: TaskPriority;
+  notes?: string;
+  content?: string;
+  applied?: boolean;
 }
 
 export interface InlineAiResultDto {

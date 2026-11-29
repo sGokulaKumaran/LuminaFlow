@@ -27,5 +27,12 @@ export default defineConfig({
     watch: {
       ignored: ['**/src-tauri/**'],
     },
+    proxy: {
+      '/llama-api': {
+        target: 'http://127.0.0.1:11435',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/llama-api/, ''),
+      },
+    },
   },
 });

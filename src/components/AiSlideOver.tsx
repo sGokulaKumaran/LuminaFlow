@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Sparkles, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import { ChatWorkspace } from '../features/chat/ChatWorkspace';
 import { useAppStore } from '../stores/useAppStore';
 import { LuminaLogo } from './LuminaLogo';
 
@@ -58,20 +59,8 @@ export function AiSlideOver() {
             </button>
           </header>
 
-          <div className="flex-1 overflow-y-auto p-4 flex flex-col items-center justify-center text-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-elevated border border-subtle flex items-center justify-center text-prism-cyan">
-              <Sparkles size={18} strokeWidth={1.5} />
-            </div>
-            <div className="space-y-1 max-w-[260px]">
-              <p className="text-sm font-medium text-ink">
-                Sidekick ready alongside {activeMode}
-              </p>
-              <p className="text-xs text-ink-secondary leading-relaxed">
-                Zero-picker auto-routing is active ({routingModeLabel}). Full
-                streaming chat and agentic workspace tools connect in Milestone
-                M6.
-              </p>
-            </div>
+          <div className="flex-1 min-h-0 flex flex-col">
+            <ChatWorkspace compact />
           </div>
 
           <footer className="p-3 border-t border-subtle">
