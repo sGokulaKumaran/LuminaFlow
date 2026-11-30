@@ -1,5 +1,7 @@
 import { create } from 'zustand';
+import { readSelectedAiTarget } from '../lib/aiManifest';
 import {
+  aiPrewarmLocal,
   DEFAULT_APP_SETTINGS,
   getSettings,
   resetFallbackSettings,
@@ -127,10 +129,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return saved;
   },
 
-  openAiSlideOver: () => set({ aiSlideOverOpen: true }),
+  openAiSlideOver: () => {
+    set({ aiSlideOverOpen: true });
+    const target = readSelectedAiTarget();
+    if (target.provider === 'luminaflow' || target.provider === 'local_custom') {
+      void aiPrewarmLocal(
+        target.provider,
+        target.modelId,
+        get().settings.llama_server_port,
+      ).catch(() => {});
+    }
+  },
   closeAiSlideOver: () => set({ aiSlideOverOpen: false }),
-  toggleAiSlideOver: () =>
-    set((state) => ({ aiSlideOverOpen: !state.aiSlideOverOpen })),
+  toggleAiSlideOver: () => {
+    const nextOpen = !get().aiSlideOverOpen;
+    set({ aiSlideOverOpen: nextOpen });
+    if (nextOpen) {
+      const target = readSelectedAiTarget();
+      if (target.provider === 'luminaflow' || target.provider === 'local_custom') {
+        void aiPrewarmLocal(
+          target.provider,
+          target.modelId,
+          get().settings.llama_server_port,
+        ).catch(() => {});
+      }
+    }
+  },
 
   openCommandPalette: () => set({ commandPaletteOpen: true }),
   closeCommandPalette: () => set({ commandPaletteOpen: false }),

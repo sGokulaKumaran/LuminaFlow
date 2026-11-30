@@ -28,7 +28,7 @@ function renderInline(text: string): ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-prism-cyan"
+          className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-prism-cyan [overflow-wrap:anywhere]"
         >
           {token.slice(1, -1)}
         </code>,
@@ -64,7 +64,7 @@ export function MarkdownMessage({ content }: { content: string }) {
       blocks.push(
         <pre
           key={key++}
-          className="my-2 overflow-x-auto rounded-xl border border-subtle bg-canvas p-3 font-mono text-[11px] text-ink"
+          className="my-2 max-w-full overflow-x-auto rounded-xl border border-subtle bg-canvas p-3 font-mono text-[11px] text-ink"
         >
           <code>{codeLines.join('\n')}</code>
         </pre>,
@@ -177,5 +177,9 @@ export function MarkdownMessage({ content }: { content: string }) {
     i++;
   }
 
-  return <div className="space-y-0.5">{blocks}</div>;
+  return (
+    <div className="min-w-0 max-w-full space-y-0.5 break-words [overflow-wrap:anywhere]">
+      {blocks}
+    </div>
+  );
 }

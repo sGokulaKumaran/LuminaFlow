@@ -4,21 +4,154 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::prompts::LUMINAFLOW_CORE_PROMPT;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::io::AsRawHandle;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(target_os = "windows")]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::ptr::null;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> isize;
+        fn SetInformationJobObject(
+            h_job: isize,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    pub struct OwnedJobHandle(isize);
+
+    impl Drop for OwnedJobHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = 0;
+            }
+        }
+    }
+
+    /// Creates a Windows Job Object configured with KILL_ON_JOB_CLOSE and attaches `process_handle`.
+    /// When the Job Handle is dropped (including on app crash or forced exit), Windows terminates the child.
+    pub fn assign_kill_on_close(process_handle: isize) -> Option<OwnedJobHandle> {
+        unsafe {
+            let job = CreateJobObjectW(null(), null());
+            if job == 0 {
+                return None;
+            }
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok_set = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok_set == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            let ok_assign = AssignProcessToJobObject(job, process_handle);
+            if ok_assign == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(OwnedJobHandle(job))
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_job {
+    pub struct OwnedJobHandle;
+    pub fn assign_kill_on_close(_process_handle: isize) -> Option<OwnedJobHandle> {
+        None
+    }
+}
+
+use win_job::OwnedJobHandle;
+
 const RAW_MANIFEST: &str = include_str!("../../../ai-manifest.json");
 const LLAMA_RELEASES_API: &str =
     "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
+
+fn default_parallel_slots() -> u32 {
+    1
+}
+fn default_batch_size() -> u32 {
+    512
+}
+fn default_ubatch_size() -> u32 {
+    256
+}
+fn default_idle_unload_seconds() -> u64 {
+    300
+}
+fn default_chat_max_tokens() -> u32 {
+    512
+}
+fn default_structure_max_tokens() -> u32 {
+    640
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +159,18 @@ pub struct AiRuntimeManifest {
     pub port: u16,
     pub auto_start: bool,
     pub context_size: u32,
+    #[serde(default = "default_parallel_slots")]
+    pub parallel_slots: u32,
+    #[serde(default = "default_batch_size")]
+    pub batch_size: u32,
+    #[serde(default = "default_ubatch_size")]
+    pub ubatch_size: u32,
+    #[serde(default = "default_idle_unload_seconds")]
+    pub idle_unload_seconds: u64,
+    #[serde(default = "default_chat_max_tokens")]
+    pub chat_max_tokens: u32,
+    #[serde(default = "default_structure_max_tokens")]
+    pub structure_max_tokens: u32,
     pub chat_temperature: f32,
     pub structure_temperature: f32,
     pub gpu_layers: u32,
@@ -93,21 +238,72 @@ pub struct InstallProgressEvent {
     pub message: String,
 }
 
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[derive(Default)]
 pub struct SidecarState {
     pub child: Mutex<Option<Child>>,
+    pub job_handle: Mutex<Option<OwnedJobHandle>>,
     pub port: Mutex<u16>,
     pub active_model: Mutex<Option<String>>,
+    pub startup_lock: tokio::sync::Mutex<()>,
+    pub active_requests: AtomicUsize,
+    pub last_activity_epoch_ms: AtomicU64,
+    pub cpu_fallback_active: AtomicBool,
+}
+
+impl SidecarState {
+    pub fn touch_activity(&self) {
+        self.last_activity_epoch_ms
+            .store(now_epoch_ms(), Ordering::SeqCst);
+    }
+
+    pub fn begin_request(&self) -> ActiveRequestGuard<'_> {
+        self.active_requests.fetch_add(1, Ordering::SeqCst);
+        self.touch_activity();
+        ActiveRequestGuard { sidecar: self }
+    }
+
+    pub fn should_unload_for_idle(&self, idle_seconds: u64, current_ms: u64) -> bool {
+        if idle_seconds == 0 || self.active_requests.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let has_running_child = self
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut g| g.as_mut().map(|c| matches!(c.try_wait(), Ok(None))))
+            .unwrap_or(false);
+        if !has_running_child {
+            return false;
+        }
+        let last = self.last_activity_epoch_ms.load(Ordering::SeqCst);
+        if last == 0 {
+            return false;
+        }
+        current_ms.saturating_sub(last) >= idle_seconds.saturating_mul(1000)
+    }
+}
+
+pub struct ActiveRequestGuard<'a> {
+    sidecar: &'a SidecarState,
+}
+
+impl Drop for ActiveRequestGuard<'_> {
+    fn drop(&mut self) {
+        self.sidecar.active_requests.fetch_sub(1, Ordering::SeqCst);
+        self.sidecar.touch_activity();
+    }
 }
 
 impl Drop for SidecarState {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+        stop_server(self);
     }
 }
 
@@ -286,10 +482,52 @@ pub fn get_local_status(state: &SidecarState, default_port: u16) -> LocalAiStatu
     }
 }
 
+/// Terminates any orphaned `llama-server.exe` processes launched by LuminaFlow or bound to `port`,
+/// preserving `keep_pid` if our current managed sidecar is running.
+pub fn cleanup_stale_luminaflow_servers(keep_pid: Option<u32>, port: u16) {
+    #[cfg(target_os = "windows")]
+    {
+        let bin_lower = llama_server_path().to_string_lossy().to_lowercase();
+        let keep_expr = keep_pid
+            .map(|p| format!("$_.ProcessId -ne {p}"))
+            .unwrap_or_else(|| "$true".to_string());
+        let port_pat = format!("--port {port}");
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name = 'llama-server.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ {keep_expr} -and ($_.CommandLine -like '*{port_pat}*' -or ($_.ExecutablePath -and $_.ExecutablePath.ToLower() -eq '{bin_lower}')) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.arg("-NoProfile")
+            .arg("-NonInteractive")
+            .arg("-Command")
+            .arg(script)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (keep_pid, port);
+    }
+}
+
+pub fn effective_context_size(cfg: &LocalAiConfig) -> u32 {
+    cfg.context_size.clamp(1024, 8192)
+}
+
 pub fn start_server(
     state: &SidecarState,
     port: u16,
     model_name: Option<&str>,
+) -> Result<(), String> {
+    start_server_with_layers(state, port, model_name, None)
+}
+
+pub fn start_server_with_layers(
+    state: &SidecarState,
+    port: u16,
+    model_name: Option<&str>,
+    gpu_layers_override: Option<u32>,
 ) -> Result<(), String> {
     let server_bin = llama_server_path();
     if !server_bin.exists() {
@@ -326,6 +564,10 @@ pub fn start_server(
     }
 
     stop_server(state);
+    cleanup_stale_luminaflow_servers(None, port);
+
+    let ctx = effective_context_size(&cfg);
+    let ngl = gpu_layers_override.unwrap_or(manifest.runtime.gpu_layers);
 
     let mut cmd = Command::new(&server_bin);
     cmd.arg("--host")
@@ -335,9 +577,17 @@ pub fn start_server(
         .arg("-m")
         .arg(&model_file)
         .arg("-c")
-        .arg(manifest.runtime.context_size.to_string())
+        .arg(ctx.to_string())
+        .arg("-np")
+        .arg(manifest.runtime.parallel_slots.max(1).to_string())
+        .arg("-b")
+        .arg(manifest.runtime.batch_size.max(128).to_string())
+        .arg("-ub")
+        .arg(manifest.runtime.ubatch_size.max(64).to_string())
         .arg("-ngl")
-        .arg(manifest.runtime.gpu_layers.to_string())
+        .arg(ngl.to_string())
+        .arg("--reasoning")
+        .arg("off")
         .arg("--log-disable")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -349,8 +599,16 @@ pub fn start_server(
         .spawn()
         .map_err(|e| format!("Failed to start llama-server.exe: {e}"))?;
 
+    #[cfg(target_os = "windows")]
+    let job = win_job::assign_kill_on_close(child.as_raw_handle() as isize);
+    #[cfg(not(target_os = "windows"))]
+    let job = win_job::assign_kill_on_close(0);
+
     if let Ok(mut guard) = state.child.lock() {
         *guard = Some(child);
+    }
+    if let Ok(mut jguard) = state.job_handle.lock() {
+        *jguard = job;
     }
     if let Ok(mut p) = state.port.lock() {
         *p = port;
@@ -360,6 +618,8 @@ pub fn start_server(
             .file_name()
             .map(|n| n.to_string_lossy().to_string());
     }
+    state.cpu_fallback_active.store(ngl == 0, Ordering::SeqCst);
+    state.touch_activity();
     Ok(())
 }
 
@@ -370,6 +630,102 @@ pub fn stop_server(state: &SidecarState) {
             let _ = child.wait();
         }
     }
+    if let Ok(mut jguard) = state.job_handle.lock() {
+        *jguard = None;
+    }
+    state.cpu_fallback_active.store(false, Ordering::SeqCst);
+}
+
+/// Ensures the managed local `llama-server.exe` is running with `desired_local_model` and healthy,
+/// retrying once with `-ngl 0` (CPU-only fallback) if Vulkan/VRAM startup fails.
+pub async fn ensure_local_server_running(
+    state: &SidecarState,
+    local_port: u16,
+    desired_local_model: &str,
+) -> Result<u16, String> {
+    let _startup_guard = state.startup_lock.lock().await;
+    let status = get_local_status(state, local_port);
+    if !status.binary_installed || !status.model_installed {
+        return Err(
+            "LuminaFlow AI is not downloaded yet. Click Download LuminaFlow AI in Settings."
+                .to_string(),
+        );
+    }
+
+    let need_switch = status
+        .active_model
+        .as_deref()
+        .map(|m| m != desired_local_model)
+        .unwrap_or(true);
+
+    if status.server_running && !need_switch {
+        if check_server_health(status.port).await.healthy {
+            state.touch_activity();
+            return Ok(status.port);
+        }
+    }
+
+    start_server_with_layers(state, local_port, Some(desired_local_model), None)?;
+    if wait_for_server_ready(local_port, 15_000).await {
+        state.touch_activity();
+        return Ok(local_port);
+    }
+
+    // Automatic CPU fallback if Vulkan offload failed (e.g., low VRAM or driver issue)
+    let manifest = load_manifest();
+    if manifest.runtime.gpu_layers > 0 {
+        start_server_with_layers(state, local_port, Some(desired_local_model), Some(0))?;
+        if wait_for_server_ready(local_port, 15_000).await {
+            state.touch_activity();
+            return Ok(local_port);
+        }
+    }
+
+    stop_server(state);
+    Err("LuminaFlow AI server failed to start on GPU or CPU fallback.".to_string())
+}
+
+pub async fn prewarm_local_server(
+    state: &SidecarState,
+    local_port: u16,
+    desired_model: Option<&str>,
+) -> Result<bool, String> {
+    let manifest = load_manifest();
+    let cfg = load_local_config();
+    let model = desired_model
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if cfg.active_model.trim().is_empty() {
+                manifest.model_filename.as_str()
+            } else {
+                cfg.active_model.as_str()
+            }
+        })
+        .to_string();
+    let status = get_local_status(state, local_port);
+    if !status.binary_installed || !status.model_installed {
+        return Ok(false);
+    }
+    ensure_local_server_running(state, local_port, &model).await?;
+    Ok(true)
+}
+
+pub fn spawn_idle_reaper(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let idle_secs = load_manifest().runtime.idle_unload_seconds;
+            if let Some(router_state) = app.try_state::<super::router::AiRouterState>() {
+                if router_state
+                    .sidecar
+                    .should_unload_for_idle(idle_secs, now_epoch_ms())
+                {
+                    stop_server(&router_state.sidecar);
+                }
+            }
+        }
+    });
 }
 
 pub async fn wait_for_server_ready(port: u16, timeout_ms: u64) -> bool {
@@ -631,8 +987,33 @@ mod tests {
         assert_eq!(m.brand_name, "LuminaFlow AI");
         assert!(m.model_filename.ends_with(".gguf"));
         assert!(m.runtime.port >= 1024);
+        assert_eq!(m.runtime.context_size, 2048);
+        assert_eq!(m.runtime.parallel_slots, 1);
+        assert!(!m.runtime.auto_start);
+        assert_eq!(m.runtime.idle_unload_seconds, 300);
         assert!(m.runtime.gpu_layers > 0);
         assert!(m.runtime.structure_temperature <= 0.25);
+    }
+
+    #[test]
+    fn effective_context_clamps_within_safe_bounds() {
+        let mut cfg = LocalAiConfig::default();
+        assert_eq!(effective_context_size(&cfg), 2048);
+        cfg.context_size = 512;
+        assert_eq!(effective_context_size(&cfg), 1024);
+        cfg.context_size = 16384;
+        assert_eq!(effective_context_size(&cfg), 8192);
+    }
+
+    #[test]
+    fn idle_unload_never_fires_while_request_active() {
+        let state = SidecarState::default();
+        assert!(!state.should_unload_for_idle(300, now_epoch_ms() + 999_999));
+        let _guard = state.begin_request();
+        assert_eq!(state.active_requests.load(Ordering::SeqCst), 1);
+        assert!(!state.should_unload_for_idle(300, now_epoch_ms() + 999_999));
+        drop(_guard);
+        assert_eq!(state.active_requests.load(Ordering::SeqCst), 0);
     }
 
     #[test]

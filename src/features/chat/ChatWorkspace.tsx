@@ -17,6 +17,7 @@ import {
 import { LuminaLogo } from '../../components/LuminaLogo';
 import { useDismissablePopover } from '../../hooks/useDismissablePopover';
 import { AI_MANIFEST } from '../../lib/aiManifest';
+import { aiPrewarmLocal } from '../../lib/tauri';
 import { useAiStore } from '../../stores/useAiStore';
 import { useAppStore } from '../../stores/useAppStore';
 import { useNotesStore } from '../../stores/useNotesStore';
@@ -56,8 +57,10 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
   );
 
   const aiStatus = useAppStore((s) => s.aiStatus);
+  const settings = useAppStore((s) => s.settings);
   const setActiveMode = useAppStore((s) => s.setActiveMode);
   const activePage = useNotesStore((s) => s.activePage);
+  const aiBusyOutsideChat = aiStatus !== 'idle' && !isStreaming;
 
   useEffect(() => {
     if (!status) {
@@ -65,6 +68,23 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
     }
     void loadExternalProviders();
   }, [status, refreshStatus, loadExternalProviders]);
+
+  useEffect(() => {
+    if (
+      selectedTarget.provider === 'luminaflow' ||
+      selectedTarget.provider === 'local_custom'
+    ) {
+      void aiPrewarmLocal(
+        selectedTarget.provider,
+        selectedTarget.modelId,
+        settings.llama_server_port,
+      ).catch(() => {});
+    }
+  }, [
+    selectedTarget.provider,
+    selectedTarget.modelId,
+    settings.llama_server_port,
+  ]);
 
   const builtinReady = Boolean(
     status?.local.binary_installed &&
@@ -77,7 +97,7 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
 
   const handleSubmit = async (overrideText?: string, forceAttach = false) => {
     const text = (overrideText ?? input).trim();
-    if (!text || isStreaming) return;
+    if (!text || isStreaming || aiBusyOutsideChat) return;
     if (!overrideText) setInput('');
     const shouldAttach = forceAttach || attachNote;
     const ctx =
@@ -100,7 +120,7 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
   return (
     <div
       data-testid="chat-workspace"
-      className="flex h-full min-h-0 flex-1 flex-col bg-canvas"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas"
     >
       {!compact && (
         <header className="flex items-center justify-between border-b border-subtle bg-surface/60 px-6 py-3 backdrop-blur-sm">
@@ -132,8 +152,8 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
       )}
 
       {/* Messages Feed */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6">
-        <div className={`mx-auto w-full ${compact ? '' : 'max-w-3xl'} space-y-5`}>
+      <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-6">
+        <div className={`mx-auto w-full min-w-0 ${compact ? '' : 'max-w-3xl'} space-y-5`}>
           {messages.length === 0 ? (
             <div className="flex min-h-[55vh] flex-col items-center justify-center text-center px-4 gap-4">
               <LuminaLogo
@@ -155,13 +175,14 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                 {activePage && activePage.plain_text.trim() && (
                   <button
                     type="button"
+                    disabled={isStreaming || aiBusyOutsideChat}
                     onClick={() =>
                       void handleSubmit(
                         `Structure and clean up my active note "${activePage.title || 'Untitled Page'}" into clear headings, bullet points, and checklists.`,
                         true,
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-full border border-prism-cyan/40 bg-prism-indigo/15 px-3.5 py-1.5 text-xs font-medium text-ink hover:border-prism-cyan transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-prism-cyan/40 bg-prism-indigo/15 px-3.5 py-1.5 text-xs font-medium text-ink hover:border-prism-cyan disabled:opacity-50 transition-colors"
                   >
                     <Sparkles size={12} className="text-prism-cyan" />
                     <span>Structure &ldquo;{activePage.title || 'Active Note'}&rdquo;</span>
@@ -187,7 +208,7 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
             messages.map((msg) => (
               <div
                 key={msg.id}
-                className={`flex gap-3 ${
+                className={`flex min-w-0 max-w-full gap-3 ${
                   msg.role === 'user' ? 'justify-end' : 'justify-start'
                 }`}
               >
@@ -207,14 +228,14 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                 )}
 
                 <div
-                  className={`flex flex-col ${
+                  className={`flex min-w-0 flex-col ${
                     msg.role === 'user'
                       ? 'items-end max-w-[78%]'
-                      : 'items-start max-w-[85%] min-w-0'
+                      : `items-start min-w-0 ${compact ? 'max-w-[calc(100%-36px)]' : 'max-w-[85%]'}`
                   }`}
                 >
                   <div
-                    className={`rounded-2xl px-4 py-3 text-xs leading-relaxed ${
+                    className={`max-w-full min-w-0 break-words [overflow-wrap:anywhere] rounded-2xl px-4 py-3 text-xs leading-relaxed ${
                       msg.role === 'user'
                         ? 'bg-prism-indigo text-white shadow-sm whitespace-pre-wrap'
                         : 'border border-subtle bg-surface text-ink shadow-sm'
@@ -224,17 +245,24 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                       msg.content
                     ) : msg.content ? (
                       <MarkdownMessage content={msg.content} />
-                    ) : (
+                    ) : msg.actions && msg.actions.length > 0 ? (
+                      <span className="text-ink-secondary">
+                        Ready — click below to apply:
+                      </span>
+                    ) : isStreaming &&
+                      msg.id === messages[messages.length - 1]?.id ? (
                       <span className="inline-flex items-center gap-1.5 text-ink-muted animate-pulse">
                         <Sparkles size={12} className="text-prism-cyan" />
                         <span>LuminaFlow is thinking...</span>
                       </span>
+                    ) : (
+                      <span className="text-ink-muted">Stopped.</span>
                     )}
                   </div>
 
                   {/* Action Proposals (Create To-Do / Create Note) */}
                   {msg.actions && msg.actions.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-2">
+                    <div className="mt-2 flex max-w-full flex-wrap gap-2">
                       {msg.actions.map((act) => (
                         <button
                           key={act.id}
@@ -243,16 +271,16 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                           onClick={() =>
                             void applyActionProposal(msg.id, act.id)
                           }
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-strong bg-elevated px-3 py-1.5 text-[11px] font-medium text-ink hover:border-prism-cyan disabled:opacity-50 transition-colors"
+                          className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-strong bg-elevated px-3 py-1.5 text-[11px] font-medium text-ink hover:border-prism-cyan disabled:opacity-50 transition-colors"
                         >
                           {act.applied ? (
-                            <Check size={12} className="text-emerald-400" />
+                            <Check size={12} className="shrink-0 text-emerald-400" />
                           ) : act.kind === 'create_todo' ? (
-                            <ListTodo size={12} className="text-prism-cyan" />
+                            <ListTodo size={12} className="shrink-0 text-prism-cyan" />
                           ) : (
-                            <FileText size={12} className="text-prism-cyan" />
+                            <FileText size={12} className="shrink-0 text-prism-cyan" />
                           )}
-                          <span>
+                          <span className="truncate">
                             {act.applied
                               ? `Added: ${act.title}`
                               : act.kind === 'create_todo'
@@ -266,7 +294,7 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
 
                   {/* Footer utilities on assistant messages */}
                   {msg.role === 'assistant' && msg.content && !isStreaming && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 px-1">
+                    <div className="mt-1.5 flex max-w-full flex-wrap items-center gap-2 px-1">
                       <button
                         type="button"
                         onClick={() => void handleCopy(msg.id, msg.content)}
@@ -296,14 +324,14 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                               }));
                             }
                           }}
-                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-elevated hover:text-ink disabled:opacity-50 transition-colors"
+                          className="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-elevated hover:text-ink disabled:opacity-50 transition-colors"
                         >
                           {insertedMsgIds[msg.id] ? (
-                            <Check size={11} className="text-emerald-400" />
+                            <Check size={11} className="shrink-0 text-emerald-400" />
                           ) : (
-                            <FileText size={11} className="text-prism-cyan" />
+                            <FileText size={11} className="shrink-0 text-prism-cyan" />
                           )}
-                          <span>
+                          <span className="truncate">
                             {insertedMsgIds[msg.id]
                               ? 'Inserted into Note'
                               : `Insert into "${activePage.title || 'Untitled Page'}"`}
@@ -573,16 +601,30 @@ export function ChatWorkspace({ compact = false }: ChatWorkspaceProps) {
                 <Square size={12} />
               </button>
             ) : (
-              <button
-                type="button"
-                data-testid="chat-send-btn"
-                disabled={!input.trim()}
-                onClick={() => void handleSubmit()}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-prism-indigo text-white hover:opacity-90 disabled:opacity-40 transition-opacity"
-                title="Send message"
-              >
-                <ArrowUp size={15} />
-              </button>
+              <div className="flex items-center gap-2">
+                {aiBusyOutsideChat && (
+                  <span
+                    data-testid="chat-ai-busy-badge"
+                    className="text-[10px] font-medium text-amber-400"
+                  >
+                    AI busy in Notes...
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="chat-send-btn"
+                  disabled={!input.trim() || aiBusyOutsideChat}
+                  onClick={() => void handleSubmit()}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-prism-indigo text-white hover:opacity-90 disabled:opacity-40 transition-opacity"
+                  title={
+                    aiBusyOutsideChat
+                      ? 'AI is busy finishing another task'
+                      : 'Send message'
+                  }
+                >
+                  <ArrowUp size={15} />
+                </button>
+              </div>
             )}
           </div>
         </div>

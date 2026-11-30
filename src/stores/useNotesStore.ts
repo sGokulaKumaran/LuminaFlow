@@ -1001,6 +1001,17 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
   },
 
   triggerInlineAiAction: async (action, text, pageId) => {
+    if (useAppStore.getState().aiStatus !== 'idle') {
+      set({
+        inlineAiNotice: {
+          action,
+          message:
+            'AI is busy with another task. Wait for it to finish or stop it first.',
+          isError: false,
+        },
+      });
+      return null;
+    }
     useAppStore.getState().setAiStatus('thinking');
     try {
       const { settings } = useAppStore.getState();

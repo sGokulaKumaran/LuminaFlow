@@ -4,13 +4,13 @@ pub mod error;
 pub mod notes;
 pub mod todos;
 
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 
 use crate::db::DbState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -20,19 +20,12 @@ pub fn run() {
             let db_state = DbState::open(&db_path)?;
             app.manage(db_state);
             let ai_state = ai::router::AiRouterState::default();
-            // Auto-start local Qwen 3.5 0.8B sidecar if installed and enabled
-            let local_cfg = ai::local_sidecar::load_local_config();
-            if local_cfg.auto_start {
-                let status = ai::local_sidecar::get_local_status(&ai_state.sidecar, 11435);
-                if status.binary_installed && status.model_installed && !status.server_running {
-                    let _ = ai::local_sidecar::start_server(
-                        &ai_state.sidecar,
-                        11435,
-                        Some(&local_cfg.active_model),
-                    );
-                }
-            }
+            let default_port = ai::local_sidecar::load_manifest().runtime.port;
+            // Clean up any orphaned llama-server.exe instances left over from a prior crash/dev restart;
+            // sidecar starts on-demand (or silently pre-warms when opening Chat/Ctrl+J) and unloads after 5 min idle.
+            ai::local_sidecar::cleanup_stale_luminaflow_servers(None, default_port);
             app.manage(ai_state);
+            ai::local_sidecar::spawn_idle_reaper(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -45,6 +38,8 @@ pub fn run() {
             ai::ai_install_local_model,
             ai::ai_start_local_server,
             ai::ai_stop_local_server,
+            ai::ai_prewarm_local,
+            ai::ai_cancel_active_task,
             ai::ai_set_api_key,
             ai::ai_delete_api_key,
             ai::ai_test_cloud_provider,
@@ -107,6 +102,14 @@ pub fn run() {
             todos::list_strategic_checkins,
             todos::get_strategic_goal_analytics
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LuminaFlow application");
+        .build(tauri::generate_context!())
+        .expect("error while building LuminaFlow application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(ai_state) = app_handle.try_state::<ai::router::AiRouterState>() {
+                ai::local_sidecar::stop_server(&ai_state.sidecar);
+            }
+        }
+    });
 }

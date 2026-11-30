@@ -37,6 +37,7 @@ import type {
 } from '../../lib/types';
 import { useDismissablePopover } from '../../hooks/useDismissablePopover';
 import { useAiStore } from '../../stores/useAiStore';
+import { useAppStore } from '../../stores/useAppStore';
 import { useNotesStore } from '../../stores/useNotesStore';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { DeletedNotesModal } from './DeletedNotesModal';
@@ -186,6 +187,8 @@ export function NotesWorkspace() {
   const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
   const [renamePageTitle, setRenamePageTitle] = useState('');
   const [isStructuring, setIsStructuring] = useState(false);
+  const aiBusy = useAppStore((s) => s.aiStatus !== 'idle');
+  const structureBusy = isStructuring || aiBusy;
   const [structureMenuOpen, setStructureMenuOpen] = useState(false);
   const structureMenuRef = useRef<HTMLDivElement>(null);
   useDismissablePopover(
@@ -197,7 +200,7 @@ export function NotesWorkspace() {
   const handleStructureNote = async (
     styleAction: InlineAiAction = 'structure',
   ) => {
-    if (isStructuring) return;
+    if (isStructuring || useAppStore.getState().aiStatus !== 'idle') return;
     setStructureMenuOpen(false);
     setIsStructuring(true);
     try {
@@ -1444,25 +1447,37 @@ export function NotesWorkspace() {
                     <button
                       type="button"
                       data-testid="structure-note-btn"
-                      disabled={isStructuring}
-                      title="Structure messy note in-place with active AI model (Ctrl+Z to undo)"
+                      disabled={structureBusy}
+                      title={
+                        aiBusy && !isStructuring
+                          ? 'AI is busy with another task — wait or stop it first'
+                          : 'Structure messy note in-place with active AI model (Ctrl+Z to undo)'
+                      }
                       onClick={() => void handleStructureNote('structure')}
                       className="inline-flex items-center gap-1.5 rounded-l-lg border border-prism-cyan/40 bg-prism-indigo/15 px-2.5 py-1 text-xs font-medium text-ink hover:border-prism-cyan disabled:opacity-60 transition-colors"
                     >
                       <Sparkles
                         size={13}
                         strokeWidth={1.5}
-                        className={`text-prism-cyan ${isStructuring ? 'animate-spin' : ''}`}
+                        className={`text-prism-cyan ${structureBusy ? 'animate-spin' : ''}`}
                       />
                       <span>
-                        {isStructuring ? 'Structuring...' : 'Structure Note'}
+                        {isStructuring
+                          ? 'Structuring...'
+                          : aiBusy
+                            ? 'AI Busy...'
+                            : 'Structure Note'}
                       </span>
                     </button>
                     <button
                       type="button"
                       data-testid="structure-note-menu-btn"
-                      disabled={isStructuring}
-                      title="Choose structuring style"
+                      disabled={structureBusy}
+                      title={
+                        aiBusy && !isStructuring
+                          ? 'AI is busy with another task — wait or stop it first'
+                          : 'Choose structuring style'
+                      }
                       onClick={() => setStructureMenuOpen((v) => !v)}
                       className="inline-flex items-center rounded-r-lg border border-l-0 border-prism-cyan/40 bg-prism-indigo/15 px-1.5 py-1 text-ink-secondary hover:border-prism-cyan hover:text-ink disabled:opacity-60 transition-colors"
                     >

@@ -4,7 +4,7 @@
   "modelFilename": "Qwen3.5-0.8B-LuminaFlow-FT.gguf",
   "downloadUrl": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
   "sizeLabel": "~520 MB",
-  "requirements": "4 GB+ RAM · Runs on CPU or auto-accelerates on GPU (Vulkan)",
+  "requirements": "4 GB+ RAM · Runs on GPU (Vulkan, ~584 MiB VRAM) or CPU fallback",
   "strengths": [
     "Instant messy-note structuring, outlines, and checklists",
     "Private everyday chat, planning, and To-Do creation",
@@ -12,8 +12,14 @@
   ],
   "runtime": {
     "port": 11435,
-    "autoStart": true,
-    "contextSize": 4096,
+    "autoStart": false,
+    "contextSize": 2048,
+    "parallelSlots": 1,
+    "batchSize": 512,
+    "ubatchSize": 256,
+    "idleUnloadSeconds": 300,
+    "chatMaxTokens": 512,
+    "structureMaxTokens": 640,
     "chatTemperature": 0.35,
     "structureTemperature": 0.15,
     "gpuLayers": 99

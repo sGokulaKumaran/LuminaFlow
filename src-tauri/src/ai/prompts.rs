@@ -1,5 +1,7 @@
-//! LuminaFlow built-in AI system prompts, structured action guidance, and anti-hallucination guard.
+//! LuminaFlow built-in AI system prompts, structured JSON-to-Markdown conversion,
+//! long-note chunking, action tag repair/fallback, and anti-hallucination guard.
 
+use serde::Deserialize;
 use std::collections::HashSet;
 
 pub const LUMINAFLOW_CORE_PROMPT: &str = r#"You are LuminaFlow, the friendly built-in private AI assistant inside the LuminaFlow desktop workspace (Notes, Tactical To-Dos, and Strategic Planning).
@@ -10,9 +12,11 @@ Your identity:
 - Never invent facts, people, numbers, or tasks that the user did not mention.
 
 Workspace Actions:
-ONLY when the user explicitly asks you to create/assign a To-Do task or save/create a Note, include a structured action block on its own line:
-[[ACTION:CREATE_TODO|title=<short task title>|priority=<p1|p2|p3|p4>|notes=<optional brief note>]]
-[[ACTION:CREATE_NOTE|title=<note title>|content=<concise markdown body>]]"#;
+ONLY when the user explicitly asks you to create/assign a To-Do task or save/create a Note, append ONE action block on its own line (use plain text without angle brackets):
+[[ACTION:CREATE_TODO|title=Buy milk|priority=p2|notes=Evening errand]]
+[[ACTION:CREATE_NOTE|title=Study Plan|content=Review chapter 3]]"#;
+
+pub const NOTE_JSON_SYSTEM_PROMPT: &str = r#"You are LuminaFlow's structured note organizer. Output ONLY valid JSON matching {"sections":[{"category":"...","items":[{"task":"...","due":null}]}]}. Preserve every original word, number, time, and item without inventing anything new."#;
 
 pub const NOTE_STRUCTURE_PROMPT: &str = r#"You are LuminaFlow, a strict and faithful note organizer.
 Reorganize ONLY the user's text into clean Markdown.
@@ -44,7 +48,36 @@ pub const NOTE_CHECKLIST_PROMPT: &str = r#"You are LuminaFlow, a strict task ext
 Turn ONLY the items in the user's text into a clean Markdown checklist under `## High Priority` and `## Tasks` using `- [ ] ` checkboxes.
 NEVER invent tasks not mentioned in the user's text. Output ONLY the Markdown checklist."#;
 
+pub fn is_json_structuring_action(action: &str) -> bool {
+    matches!(
+        action,
+        "structure"
+            | "structure_meeting"
+            | "structure_study"
+            | "structure_checklist"
+            | "extract_todos"
+    )
+}
+
 pub fn build_inline_prompt(action: &str, text: &str) -> (&'static str, String) {
+    match action {
+        // Match the exact LoRA training format (no system message override) so Qwen3.5-0.8B-LuminaFlow-FT
+        // emits clean multi-category JSON with due-date extraction.
+        "structure" | "structure_meeting" | "structure_study" | "structure_checklist"
+        | "extract_todos" => ("", format!("Structure the following input into JSON:\n{text}")),
+        "rewrite" => (
+            NOTE_STRUCTURE_PROMPT,
+            format!("Reorganize ONLY the following note without adding any new facts:\n\n{text}"),
+        ),
+        "summarize" => (
+            LUMINAFLOW_CORE_PROMPT,
+            format!("Summarize ONLY the key points below concisely in bullet points:\n\n{text}"),
+        ),
+        _ => (LUMINAFLOW_CORE_PROMPT, text.to_string()),
+    }
+}
+
+pub fn build_cloud_inline_prompt(action: &str, text: &str) -> (&'static str, String) {
     match action {
         "structure" | "rewrite" => (
             NOTE_STRUCTURE_PROMPT,
@@ -72,6 +105,410 @@ pub fn build_inline_prompt(action: &str, text: &str) -> (&'static str, String) {
         ),
         _ => (LUMINAFLOW_CORE_PROMPT, text.to_string()),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct StructuredJsonDoc {
+    #[serde(default)]
+    sections: Vec<StructuredJsonSection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StructuredJsonSection {
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    items: Vec<StructuredJsonItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StructuredJsonItem {
+    #[serde(default)]
+    task: String,
+    #[serde(default)]
+    due: Option<String>,
+}
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end >= start {
+        Some(&raw[start..=end])
+    } else {
+        None
+    }
+}
+
+fn looks_actionable(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    text.trim().ends_with('?')
+        || lower.starts_with("buy ")
+        || lower.starts_with("call ")
+        || lower.starts_with("fix ")
+        || lower.starts_with("check ")
+        || lower.starts_with("finish ")
+        || lower.starts_with("submit ")
+        || lower.starts_with("schedule ")
+        || lower.starts_with("review ")
+        || lower.starts_with("send ")
+        || lower.contains("todo")
+        || lower.contains("to-do")
+        || lower.contains("remember")
+        || lower.contains("need to")
+}
+
+/// Converts fine-tuned `{"sections":[{"category":"...","items":[{"task":"...","due":...}]}]}`
+/// output into clean Markdown and validates fidelity with `guard_structured_output`.
+pub fn structured_json_to_markdown(action: &str, original: &str, raw_candidate: &str) -> String {
+    let cleaned = strip_think_tags(raw_candidate);
+    let json_slice = extract_json_object(&cleaned).unwrap_or(cleaned.as_str());
+    if let Ok(doc) = serde_json::from_str::<StructuredJsonDoc>(json_slice) {
+        let force_checkbox = matches!(
+            action,
+            "structure_checklist" | "extract_todos" | "structure_meeting"
+        );
+        let mut sections_md: Vec<String> = Vec::new();
+        for sec in doc.sections {
+            let heading = if sec.category.trim().is_empty() {
+                "Notes".to_string()
+            } else {
+                sec.category.trim().to_string()
+            };
+            let mut lines: Vec<String> = Vec::new();
+            for item in sec.items {
+                let task = item.task.trim();
+                if task.is_empty() {
+                    continue;
+                }
+                let due = item
+                    .due
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("null"));
+                let prefix = if force_checkbox || due.is_some() || looks_actionable(task) {
+                    "- [ ]"
+                } else {
+                    "-"
+                };
+                if let Some(d) = due {
+                    lines.push(format!("{prefix} {task} *(due: {d})*"));
+                } else {
+                    lines.push(format!("{prefix} {task}"));
+                }
+            }
+            if !lines.is_empty() {
+                sections_md.push(format!("## {heading}\n{}", lines.join("\n")));
+            }
+        }
+        if !sections_md.is_empty() {
+            let md = sections_md.join("\n\n");
+            return guard_structured_output(original, &md);
+        }
+    }
+    guard_structured_output(original, &cleaned)
+}
+
+/// Splits long notes along paragraph/line boundaries so each chunk fits inside a 2048-token budget.
+pub fn chunk_note_for_budget(text: &str, max_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.len() <= max_chars {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+
+    for raw_line in trimmed.lines() {
+        let line = raw_line.trim_end();
+        if current.len() + line.len() + 1 > max_chars && !current.trim().is_empty() {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+        if line.len() > max_chars {
+            // Split oversized single line on sentence or whitespace boundaries.
+            let mut slice = line;
+            while slice.len() > max_chars {
+                let mut cut = slice
+                    .char_indices()
+                    .take_while(|(idx, _)| *idx <= max_chars)
+                    .last()
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(max_chars.min(slice.len()));
+                if let Some(ws) = slice[..cut].rfind(char::is_whitespace) {
+                    if ws > max_chars / 3 {
+                        cut = ws;
+                    }
+                }
+                let piece = slice[..cut].trim();
+                if !piece.is_empty() {
+                    chunks.push(piece.to_string());
+                }
+                slice = slice[cut..].trim_start();
+            }
+            if !slice.is_empty() {
+                current.push_str(slice);
+                current.push('\n');
+            }
+            continue;
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+    chunks
+}
+
+fn infer_priority(prompt_lower: &str) -> &'static str {
+    if prompt_lower.contains("p1")
+        || prompt_lower.contains("urgent")
+        || prompt_lower.contains("high priority")
+        || prompt_lower.contains("critical")
+    {
+        "p1"
+    } else if prompt_lower.contains("p3") || prompt_lower.contains("low priority") {
+        "p3"
+    } else if prompt_lower.contains("p4") {
+        "p4"
+    } else {
+        "p2"
+    }
+}
+
+fn clean_extracted_title(raw: &str, fallback: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | ':' | '<' | '>'))
+        .replace('|', "-")
+        .replace('\n', " ");
+    let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        fallback.to_string()
+    } else {
+        compact.chars().take(72).collect()
+    }
+}
+
+fn strip_leading_prefixes<'a>(mut s: &'a str, prefixes: &[&str]) -> &'a str {
+    loop {
+        let lower = s.trim_start().to_lowercase();
+        let mut matched = false;
+        for p in prefixes {
+            if lower.starts_with(p) {
+                let offset = s.len() - s.trim_start().len() + p.len();
+                s = s[offset..].trim_start();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    s
+}
+
+/// Ensures explicit user requests to create a To-Do or Note yield a valid `[[ACTION:...]]`
+/// block even when the compact 0.8B model omits or misformats the tag.
+pub fn synthesize_missing_workspace_action(user_prompt: &str, assistant_reply: &str) -> Option<String> {
+    if assistant_reply.contains("[[ACTION:CREATE_TODO|")
+        || assistant_reply.contains("[[ACTION:CREATE_NOTE|")
+    {
+        return None;
+    }
+
+    let trimmed = user_prompt.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.ends_with('?') && !lower.starts_with("can you create") && !lower.starts_with("could you create") {
+        return None;
+    }
+
+    let wants_todo = ((lower.contains("create ")
+        || lower.contains("add ")
+        || lower.contains("make "))
+        && (lower.contains("to-do") || lower.contains("todo") || lower.contains("task")))
+        || lower.starts_with("todo:")
+        || lower.starts_with("remind me to ");
+
+    if wants_todo {
+        let stripped = strip_leading_prefixes(
+            trimmed,
+            &[
+                "please ",
+                "can you ",
+                "could you ",
+                "create a high priority to-do to ",
+                "create a high priority todo to ",
+                "create a to-do to ",
+                "create to-do to ",
+                "create a todo to ",
+                "create todo to ",
+                "create a to-do for ",
+                "create a todo for ",
+                "create a to-do ",
+                "create a todo ",
+                "add a to-do to ",
+                "add a todo to ",
+                "add a task to ",
+                "create a task to ",
+                "remind me to ",
+                "todo:",
+            ],
+        );
+        let title = clean_extracted_title(stripped, "New To-Do");
+        let prio = infer_priority(&lower);
+        return Some(format!(
+            "[[ACTION:CREATE_TODO|title={title}|priority={prio}|notes=Created via LuminaFlow AI]]"
+        ));
+    }
+
+    let wants_note = lower.contains("create a note")
+        || lower.contains("save a note")
+        || lower.contains("make a note")
+        || lower.contains("new note titled");
+
+    if wants_note {
+        let stripped = strip_leading_prefixes(
+            trimmed,
+            &[
+                "please ",
+                "can you ",
+                "could you ",
+                "save a note titled ",
+                "create a note titled ",
+                "save a note called ",
+                "create a note called ",
+                "save a note ",
+                "create a note ",
+                "make a note ",
+                "new note titled ",
+            ],
+        );
+        let (raw_title, raw_body) = if let Some(idx) = stripped.to_lowercase().find(" with ") {
+            (&stripped[..idx], stripped[idx + 6..].trim())
+        } else if let Some(idx) = stripped.find(':') {
+            (&stripped[..idx], stripped[idx + 1..].trim())
+        } else {
+            (stripped, stripped)
+        };
+        let title = clean_extracted_title(raw_title, "AI Note");
+        let body = if raw_body.is_empty() {
+            title.clone()
+        } else {
+            raw_body.replace('|', "-").replace('\n', " ")
+        };
+        return Some(format!(
+            "[[ACTION:CREATE_NOTE|title={title}|content={body}]]"
+        ));
+    }
+
+    None
+}
+
+fn is_structuring_intent(text_lower: &str) -> bool {
+    let starts_question = text_lower.starts_with("how ")
+        || text_lower.starts_with("what ")
+        || text_lower.starts_with("why ")
+        || text_lower.starts_with("when ");
+    if starts_question && text_lower.ends_with('?') {
+        return false;
+    }
+    text_lower.contains("structure it")
+        || text_lower.contains("structure this")
+        || text_lower.contains("structure my")
+        || text_lower.contains("structure these")
+        || text_lower.contains("structure and clean up")
+        || text_lower.contains("organize it")
+        || text_lower.contains("organize this")
+        || text_lower.contains("organize my")
+        || text_lower.contains("organize these")
+        || text_lower.contains("clean up this note")
+        || text_lower.contains("clean up these notes")
+        || text_lower.contains("clean up my active note")
+        || text_lower.contains("turn this into headings")
+        || text_lower.contains("into headings & checklists")
+        || text_lower.starts_with("structure:")
+        || text_lower.starts_with("organize:")
+}
+
+fn is_pure_structuring_instruction_line(line: &str) -> bool {
+    let lower = line.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    is_structuring_intent(&lower) && lower.len() <= 110 && !lower.contains('\n')
+}
+
+/// Detects when a Chat message asks LuminaFlow to structure pasted or attached messy notes,
+/// returning ONLY the extracted note body so it routes through the fine-tuned JSON->Markdown
+/// pipeline instead of colliding with `[[ACTION:...]]` prompt instructions.
+pub fn extract_chat_structuring_note(user_content: &str) -> Option<String> {
+    let trimmed = user_content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some((prompt_part, context_part)) = trimmed.split_once("\n---\nContext:\n") {
+        if !is_structuring_intent(&prompt_part.to_lowercase()) {
+            return None;
+        }
+        let note_body = context_part
+            .split_once(":\n")
+            .map(|(_, body)| body.trim())
+            .unwrap_or_else(|| context_part.trim());
+        if note_body.len() >= 10 {
+            return Some(note_body.to_string());
+        }
+        return None;
+    }
+
+    if !is_structuring_intent(&trimmed.to_lowercase()) {
+        return None;
+    }
+
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if lines.len() >= 2 {
+        let kept: Vec<&str> = lines
+            .into_iter()
+            .filter(|l| !is_pure_structuring_instruction_line(l))
+            .collect();
+        let body = kept.join("\n").trim().to_string();
+        if body.len() >= 20 {
+            return Some(body);
+        }
+        return None;
+    }
+
+    // Single-line form like "structure these notes: buy milk, call dentist, finish report"
+    let stripped = strip_leading_prefixes(
+        trimmed,
+        &[
+            "please ",
+            "can you ",
+            "could you ",
+            "structure these notes:",
+            "structure this note:",
+            "structure my notes:",
+            "structure this:",
+            "structure:",
+            "organize these notes:",
+            "organize this note:",
+            "organize my notes:",
+            "organize this:",
+            "organize:",
+        ],
+    )
+    .trim();
+
+    if stripped.len() >= 25 && stripped.len() < trimmed.len() {
+        return Some(stripped.to_string());
+    }
+    None
 }
 
 /// Removes `<think>...</think>` reasoning blocks if emitted by a local reasoning model.
@@ -316,12 +753,54 @@ mod tests {
     #[test]
     fn inline_prompt_builds_expected_modes_without_leaking_examples() {
         let (sys, user) = build_inline_prompt("structure", "messy note text");
-        assert!(sys.contains("LuminaFlow"));
+        assert!(sys.is_empty());
         assert!(!sys.to_lowercase().contains("john"));
         assert!(!sys.to_lowercase().contains("5k"));
+        assert!(user.contains("Structure the following input into JSON:"));
         assert!(user.contains("messy note text"));
-        let (msys, _) = build_inline_prompt("structure_meeting", "sync notes");
+        let (msys, _) = build_cloud_inline_prompt("structure_meeting", "sync notes");
         assert!(msys.contains("Meeting") || msys.contains("meeting"));
+    }
+
+    #[test]
+    fn json_structuring_converts_cleanly_to_markdown_without_duplication() {
+        let original = "organize home office, call dentist tomorrow 3pm, finish physics report by friday";
+        let raw_json = r#"{"sections":[{"category":"Home Office","items":[{"task":"Organize home office","due":null}]},{"category":"Errands","items":[{"task":"Call dentist","due":"tomorrow 3pm"}]},{"category":"Academics","items":[{"task":"Finish physics report","due":"friday"}]}]}"#;
+        let md = structured_json_to_markdown("structure", original, raw_json);
+        assert!(md.contains("## Home Office"));
+        assert!(md.contains("- Organize home office"));
+        assert!(md.contains("- [ ] Call dentist *(due: tomorrow 3pm)*"));
+        assert!(md.contains("- [ ] Finish physics report *(due: friday)*"));
+    }
+
+    #[test]
+    fn long_note_chunks_split_cleanly_on_boundaries() {
+        let line = "Finish physics report and buy groceries for dinner tonight.";
+        let long_text = std::iter::repeat(line).take(80).collect::<Vec<_>>().join("\n");
+        let chunks = chunk_note_for_budget(&long_text, 400);
+        assert!(chunks.len() > 2);
+        assert!(chunks.iter().all(|c| c.len() <= 400));
+    }
+
+    #[test]
+    fn synthesize_missing_action_recovers_omitted_todo_and_note_tags() {
+        let todo = synthesize_missing_workspace_action(
+            "Create a high priority To-Do to submit physics lab report",
+            "You're all set!",
+        )
+        .expect("synthesizes todo");
+        assert!(todo.contains("[[ACTION:CREATE_TODO|"));
+        assert!(todo.contains("priority=p1"));
+        assert!(todo.to_lowercase().contains("submit physics lab report"));
+
+        let note = synthesize_missing_workspace_action(
+            "Save a note titled Sprint Goals with items: fix login bug",
+            "Save a note titled Sprint Goals.",
+        )
+        .expect("synthesizes note");
+        assert!(note.contains("[[ACTION:CREATE_NOTE|title=Sprint Goals|content=items: fix login bug]]"));
+
+        assert!(synthesize_missing_workspace_action("hi", "Hey!").is_none());
     }
 
     #[test]
@@ -349,5 +828,23 @@ mod tests {
         let original = "finish physics lab report by friday, buy milk eggs bread, fix login bug";
         let faithful = "## Tasks\n- [ ] Finish physics lab report by Friday\n- [ ] Fix login bug\n\n## Groceries\n- [ ] Buy milk, eggs, bread";
         assert_eq!(guard_structured_output(original, faithful), faithful);
+    }
+
+    #[test]
+    fn extract_chat_structuring_note_handles_pasted_attached_and_empty_prompts() {
+        let messy = "wait why did I open this tab??\n• need milk + bananas\n• charge powerbank!!\n\nstructure it for me";
+        let extracted = extract_chat_structuring_note(messy).expect("extracts messy note");
+        assert!(extracted.contains("wait why did I open this tab??"));
+        assert!(extracted.contains("charge powerbank!!"));
+        assert!(!extracted.to_lowercase().contains("structure it for me"));
+
+        let attached = "Structure and clean up my active note \"Daily\":\n\n---\nContext:\nActive Note \"Daily\":\nbuy eggs\ncall Sam";
+        assert_eq!(
+            extract_chat_structuring_note(attached).as_deref(),
+            Some("buy eggs\ncall Sam")
+        );
+
+        assert!(extract_chat_structuring_note("Structure my messy notes into headings & checklists").is_none());
+        assert!(extract_chat_structuring_note("What is the best structure for a resume?").is_none());
     }
 }

@@ -18,6 +18,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { InlineAiAction } from '../../lib/types';
+import { useAppStore } from '../../stores/useAppStore';
 import {
   FONT_SIZE_OPTIONS,
   HIGHLIGHT_COLOR_PALETTE,
@@ -49,6 +50,7 @@ export function SelectionFloatie({
   const floatieRef = useRef<HTMLDivElement>(null);
   useDismissablePopover(openMenu !== null, () => setOpenMenu(null), floatieRef);
   const [, setRenderTick] = useState(0);
+  const aiBusy = useAppStore((s) => s.aiStatus !== 'idle');
 
   const updatePosition = useCallback(() => {
     if (!editor || editor.isDestroyed || !enabled) {
@@ -450,9 +452,11 @@ export function SelectionFloatie({
       <button
         type="button"
         data-testid="inline-ai-rewrite"
+        disabled={aiBusy}
+        title={aiBusy ? 'AI is busy with another task' : 'Rewrite selection with AI'}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => onInlineAi('rewrite', getSelectedText())}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated disabled:opacity-45"
       >
         <Wand2 size={12} strokeWidth={1.5} className="text-prism-cyan" />
         <span>Rewrite</span>
@@ -460,9 +464,11 @@ export function SelectionFloatie({
       <button
         type="button"
         data-testid="inline-ai-summarize"
+        disabled={aiBusy}
+        title={aiBusy ? 'AI is busy with another task' : 'Summarize selection with AI'}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => onInlineAi('summarize', getSelectedText())}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated disabled:opacity-45"
       >
         <Sparkles size={12} strokeWidth={1.5} className="text-prism-cyan" />
         <span>Summarize</span>
@@ -470,9 +476,11 @@ export function SelectionFloatie({
       <button
         type="button"
         data-testid="inline-ai-extract-todos"
+        disabled={aiBusy}
+        title={aiBusy ? 'AI is busy with another task' : 'Extract To-Dos from selection'}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => onInlineAi('extract_todos', getSelectedText())}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated disabled:opacity-45"
       >
         <ListChecks size={12} strokeWidth={1.5} className="text-prism-cyan" />
         <span>To-Dos</span>

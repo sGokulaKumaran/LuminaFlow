@@ -2,8 +2,11 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
   AI_MANIFEST,
   CLOUD_PROVIDER_CATALOG,
+  chunkNoteForBudget,
   guardStructuredOutput,
+  isJsonStructuringAction,
   stripThinkTags as stripThinkTagsFromManifest,
+  structuredJsonToMarkdown,
 } from './aiManifest';
 import {
   fallbackCreateNotebook,
@@ -882,30 +885,44 @@ export async function runInlineAiAction(params: {
     }
 
     try {
-      const resp = await fetch('/llama-api/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: params.selectedModel || AI_MANIFEST.modelFilename,
-          temperature: temp,
-          stream: false,
-          chat_template_kwargs: { enable_thinking: false },
-          messages: [
-            { role: 'system', content: prompt.system },
-            { role: 'user', content: prompt.user },
-          ],
-        }),
-      });
-      if (!resp.ok) {
-        throw new Error(`${AI_MANIFEST.brandName} HTTP ${resp.status}`);
+      const jsonMode = isJsonStructuringAction(params.action);
+      const chunks = jsonMode ? chunkNoteForBudget(params.text, 2800) : [params.text];
+      const outputs: string[] = [];
+      for (const chunk of chunks) {
+        const messagesPayload = jsonMode
+          ? [{ role: 'user', content: `Structure the following input into JSON:\n${chunk}` }]
+          : [
+              { role: 'system', content: prompt.system },
+              { role: 'user', content: prompt.user },
+            ];
+        const resp = await fetch('/llama-api/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: params.selectedModel || AI_MANIFEST.modelFilename,
+            temperature: temp,
+            max_tokens: AI_MANIFEST.runtime.structureMaxTokens ?? 640,
+            stream: false,
+            chat_template_kwargs: { enable_thinking: false },
+            messages: messagesPayload,
+          }),
+        });
+        if (!resp.ok) {
+          throw new Error(`${AI_MANIFEST.brandName} HTTP ${resp.status}`);
+        }
+        const data = (await resp.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const raw = data.choices?.[0]?.message?.content ?? '';
+        outputs.push(
+          jsonMode
+            ? structuredJsonToMarkdown(params.action, chunk, raw)
+            : isStructureAction
+              ? guardStructuredOutput(chunk, raw)
+              : stripThinkTagsFromManifest(raw),
+        );
       }
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const raw = data.choices?.[0]?.message?.content ?? '';
-      const finalText = isStructureAction
-        ? guardStructuredOutput(params.text, raw)
-        : stripThinkTagsFromManifest(raw);
+      const finalText = outputs.join('\n\n');
       return {
         status: 'completed',
         result: {
@@ -1181,6 +1198,24 @@ export async function aiTestCloudProvider(
     provider,
     model: model ?? null,
   });
+}
+
+export async function aiPrewarmLocal(
+  selectedProvider?: string,
+  selectedModel?: string,
+  localPort?: number,
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('ai_prewarm_local', {
+    localPort: localPort ?? AI_MANIFEST.runtime.port,
+    selectedProvider: selectedProvider ?? 'luminaflow',
+    selectedModel: selectedModel ?? null,
+  });
+}
+
+export async function aiCancelActiveTask(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('ai_cancel_active_task');
 }
 
 export async function aiChatStream(

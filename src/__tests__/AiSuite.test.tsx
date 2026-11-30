@@ -1,9 +1,22 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ChatWorkspace } from '../features/chat/ChatWorkspace';
 import { SettingsWorkspace } from '../features/settings/SettingsWorkspace';
-import { guardStructuredOutput } from '../lib/aiManifest';
-import { parseAiActionProposals, useAiStore } from '../stores/useAiStore';
+import {
+  chunkNoteForBudget,
+  extractChatStructuringNote,
+  guardStructuredOutput,
+  structuredJsonToMarkdown,
+  synthesizeMissingWorkspaceAction,
+  trimMessagesToBudget,
+} from '../lib/aiManifest';
+import {
+  parseAiActionProposals,
+  stripLiveActionMarkup,
+  useAiStore,
+} from '../stores/useAiStore';
+import { useAppStore } from '../stores/useAppStore';
+import { useNotesStore } from '../stores/useNotesStore';
 
 describe('LuminaFlow AI Suite (useAiStore, ChatWorkspace, SettingsWorkspace)', () => {
   it('parses [[ACTION:CREATE_TODO|...]] and [[ACTION:CREATE_NOTE|...]] proposals cleanly', () => {
@@ -104,5 +117,120 @@ describe('LuminaFlow AI Suite (useAiStore, ChatWorkspace, SettingsWorkspace)', (
     // Test Connection shows health banner
     fireEvent.click(screen.getByTestId('test-local-ai-btn'));
     expect(await screen.findByTestId('local-health-banner')).toBeInTheDocument();
+  });
+
+  it('tolerates 0.8B action tag quirks and converts JSON structuring cleanly', () => {
+    const quirky =
+      'Done!\n[[ACTION:CREATE_TODO|task=<Submit physics lab report>|priority=p1|notes=<Due Friday>]]';
+    const parsed = parseAiActionProposals(quirky);
+    expect(parsed.actions).toHaveLength(1);
+    expect(parsed.actions[0].title).toBe('Submit physics lab report');
+    expect(parsed.actions[0].priority).toBe(1);
+    expect(parsed.actions[0].notes).toBe('Due Friday');
+
+    const md = structuredJsonToMarkdown(
+      'structure',
+      'organize home office, call dentist tomorrow 3pm',
+      '{"sections":[{"category":"Home Office","items":[{"task":"Organize home office","due":null}]},{"category":"Errands","items":[{"task":"Call dentist","due":"tomorrow 3pm"}]}]}',
+    );
+    expect(md).toContain('## Home Office');
+    expect(md).toContain('- [ ] Call dentist *(due: tomorrow 3pm)*');
+
+    const chunks = chunkNoteForBudget('item '.repeat(120), 200);
+    expect(chunks.length).toBeGreaterThan(2);
+
+    const trimmed = trimMessagesToBudget(
+      'system prompt',
+      Array.from({ length: 10 }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `Turn ${i} ${'abc '.repeat(120)}`,
+      })),
+      2048,
+      512,
+    );
+    expect(trimmed.length).toBeLessThan(10);
+    expect(trimmed[trimmed.length - 1].content).toContain('Turn 9');
+
+    expect(
+      synthesizeMissingWorkspaceAction(
+        'Create a high priority To-Do to finish lab report',
+        "You're all set!",
+      ),
+    ).toContain('[[ACTION:CREATE_TODO|');
+  });
+
+  it('enforces strict single-task AI busy lock across Chat and Notes', async () => {
+    useAiStore.getState().clearMessages();
+    act(() => {
+      useAppStore.getState().setAiStatus('streaming');
+    });
+
+    const inlineRes = await useNotesStore
+      .getState()
+      .triggerInlineAiAction('structure', 'buy milk', 'page-1');
+    expect(inlineRes).toBeNull();
+    expect(useNotesStore.getState().inlineAiNotice?.message).toContain(
+      'AI is busy with another task',
+    );
+
+    render(<ChatWorkspace />);
+    expect(screen.getByTestId('chat-ai-busy-badge')).toBeInTheDocument();
+    const input = screen.getByTestId('chat-composer-input');
+    fireEvent.change(input, { target: { value: 'hi' } });
+    expect(screen.getByTestId('chat-send-btn')).toBeDisabled();
+
+    await act(async () => {
+      await useAiStore.getState().sendMessage('hi');
+    });
+    expect(useAiStore.getState().error).toContain('AI is busy');
+
+    act(() => {
+      useAiStore.getState().stopStreaming();
+    });
+    expect(useAppStore.getState().aiStatus).toBe('idle');
+    await waitFor(() => {
+      expect(screen.queryByTestId('chat-ai-busy-badge')).not.toBeInTheDocument();
+    });
+  });
+
+  it('salvages/strips malformed action loops, routes Chat structuring, and prevents bubble overflow', () => {
+    const broken =
+      '[[ACTION:CREATE_TODO|title=Structure the messy plan|priority=p1|notes=Need milk; charge powerbank before Friday]|category=Action|due=none|due=Friday|due=Friday|due=Friday|due';
+    const parsed = parseAiActionProposals(broken);
+    expect(parsed.cleanText).toBe('');
+    expect(parsed.actions).toHaveLength(1);
+    expect(parsed.actions[0].title).toBe('Structure the messy plan');
+    expect(parsed.actions[0].priority).toBe(1);
+
+    expect(
+      stripLiveActionMarkup('Here you go:\n[[ACTION:CREATE_TODO|title=Task|due=Fri'),
+    ).toBe('Here you go:');
+
+    const messy =
+      'wait why did I open this tab??\n• need milk + bananas\n• charge powerbank!!\n\nstructure it for me';
+    const extracted = extractChatStructuringNote(messy);
+    expect(extracted).toContain('wait why did I open this tab??');
+    expect(extracted).not.toContain('structure it for me');
+
+    useAiStore.setState({
+      messages: [
+        {
+          id: 'm-overflow-1',
+          role: 'assistant',
+          content:
+            'UnbrokenToken_' + 'x'.repeat(240) + '\n\n```ts\nconst longLine = "' + 'y'.repeat(180) + '";\n```',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    const { container } = render(<ChatWorkspace />);
+    const workspace = screen.getByTestId('chat-workspace');
+    expect(workspace.className).toContain('overflow-hidden');
+    expect(workspace.className).toContain('min-w-0');
+    const pre = container.querySelector('pre');
+    expect(pre?.className).toContain('max-w-full');
+    expect(pre?.className).toContain('overflow-x-auto');
+    const bubbleWrapper = container.querySelector('[class*="overflow-wrap:anywhere"]');
+    expect(bubbleWrapper).toBeTruthy();
   });
 });

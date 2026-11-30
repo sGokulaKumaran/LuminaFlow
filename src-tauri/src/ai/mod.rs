@@ -9,8 +9,9 @@ use tauri::{ipc::Channel, AppHandle, State};
 
 use local_sidecar::{
     check_server_health, get_local_status, import_custom_gguf, install_default_local_ai,
-    load_local_config, load_manifest, open_models_folder, save_local_config, start_server,
-    stop_server, wait_for_server_ready, LocalAiConfig, LocalAiStatus, LocalHealthResult,
+    load_local_config, load_manifest, open_models_folder, prewarm_local_server, save_local_config,
+    start_server, stop_server, wait_for_server_ready, LocalAiConfig, LocalAiStatus,
+    LocalHealthResult,
 };
 use providers::{
     delete_external_provider, list_external_providers, save_external_provider, ExternalAiProvider,
@@ -115,6 +116,35 @@ pub fn ai_stop_local_server(
 }
 
 #[tauri::command]
+pub async fn ai_prewarm_local(
+    state: State<'_, AiRouterState>,
+    local_port: Option<u16>,
+    selected_provider: Option<String>,
+    selected_model: Option<String>,
+) -> Result<bool, String> {
+    let provider = selected_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("luminaflow");
+    if provider != "luminaflow" && provider != "local_custom" {
+        return Ok(false);
+    }
+    let default_port = load_manifest().runtime.port;
+    prewarm_local_server(
+        &state.sidecar,
+        local_port.unwrap_or(default_port),
+        selected_model.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn ai_cancel_active_task(state: State<'_, AiRouterState>) -> bool {
+    state.cancel_active_task()
+}
+
+#[tauri::command]
 pub fn ai_set_api_key(provider: String, api_key: String) -> Result<Vec<ProviderKeyStatus>, String> {
     set_api_key(&provider, &api_key)?;
     Ok(list_provider_statuses())
@@ -168,9 +198,15 @@ pub async fn ai_chat_stream(
     on_event: Channel<AiStreamEvent>,
 ) -> Result<String, String> {
     let default_port = load_manifest().runtime.port;
+    let cfg = load_local_config();
+    let sys_prompt = if cfg.system_prompt.trim().is_empty() {
+        default_system_prompt().to_string()
+    } else {
+        cfg.system_prompt
+    };
     route_and_stream(
         &state,
-        default_system_prompt(),
+        &sys_prompt,
         messages,
         enable_local,
         enable_only_local,

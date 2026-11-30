@@ -1,16 +1,21 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{ipc::Channel, State};
+use tokio::sync::Notify;
 
 use super::local_sidecar::{
-    get_local_status, load_local_config, load_manifest, start_server, wait_for_server_ready,
+    effective_context_size, ensure_local_server_running, load_local_config, load_manifest,
     LocalHealthResult, SidecarState,
 };
 use super::prompts::{
-    build_inline_prompt, guard_structured_output, strip_think_tags, LUMINAFLOW_CORE_PROMPT,
+    build_cloud_inline_prompt, build_inline_prompt, chunk_note_for_budget,
+    extract_chat_structuring_note, guard_structured_output, is_json_structuring_action,
+    strip_think_tags, structured_json_to_markdown, synthesize_missing_workspace_action,
+    LUMINAFLOW_CORE_PROMPT,
 };
 use super::providers::get_external_provider;
 use super::vault::get_api_key;
@@ -103,52 +108,129 @@ pub enum AiStreamEvent {
 pub struct AiRouterState {
     pub sidecar: SidecarState,
     pub breaker: CircuitBreaker,
+    pub http: reqwest::Client,
+    pub task_lock: Arc<tokio::sync::Mutex<()>>,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub cancel_notify: Arc<Notify>,
 }
 
 impl Default for AiRouterState {
     fn default() -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             sidecar: SidecarState::default(),
             breaker: CircuitBreaker::default(),
+            http,
+            task_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(Notify::new()),
         }
     }
 }
 
-async fn stream_openai_compat(
-    endpoint: &str,
-    api_key: Option<&str>,
-    model: &str,
-    messages: Vec<serde_json::Value>,
-    temperature: f32,
-    is_local: bool,
-    provider_label: &str,
-    on_event: &Channel<AiStreamEvent>,
-) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
+impl AiRouterState {
+    pub fn cancel_active_task(&self) -> bool {
+        if self.task_lock.try_lock().is_err() {
+            self.cancel_flag.store(true, Ordering::SeqCst);
+            self.cancel_notify.notify_waiters();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn build_temp_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+        .map_err(|e| format!("HTTP client error: {e}"))
+}
 
-    let mut body = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-        "temperature": temperature,
-    });
-    if is_local {
-        body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
+fn truncate_to_char_budget(text: &str, max_chars: usize) -> String {
+    if text.len() <= max_chars {
+        return text.to_string();
     }
-
-    let mut req = client.post(endpoint).json(&body);
-    if let Some(key) = api_key {
-        req = req.bearer_auth(key);
+    let marker = "\n...[trimmed to fit local memory]";
+    let keep = max_chars.saturating_sub(marker.len());
+    let mut end = keep.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
     }
+    format!("{}{}", text[..end].trim_end(), marker)
+}
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("{provider_label} request failed: {e}"))?;
+/// Trims older conversation turns using a ~3 chars/token budget so local requests
+/// never exceed `ctx_tokens` while always preserving the system prompt and latest user message.
+pub fn trim_messages_to_budget(
+    system_prompt: &str,
+    messages: &[ChatMessageInput],
+    ctx_tokens: u32,
+    reserve_output_tokens: u32,
+) -> Vec<ChatMessageInput> {
+    if messages.is_empty() {
+        return Vec::new();
+    }
+    let safe_input_tokens = ctx_tokens
+        .saturating_sub(reserve_output_tokens)
+        .saturating_sub(64)
+        .max(256);
+    let total_budget_chars = (safe_input_tokens as usize).saturating_mul(3);
+    let mut remaining = total_budget_chars.saturating_sub(system_prompt.len() + 32);
 
+    let last = messages.last().unwrap();
+    let newest = ChatMessageInput {
+        role: last.role.clone(),
+        content: truncate_to_char_budget(&last.content, remaining.max(240)),
+    };
+    remaining = remaining.saturating_sub(newest.content.len() + 24);
+
+    let mut kept_rev: Vec<ChatMessageInput> = vec![newest];
+    for msg in messages[..messages.len() - 1].iter().rev() {
+        let cost = msg.content.len() + 24;
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        kept_rev.push(msg.clone());
+    }
+    kept_rev.reverse();
+    kept_rev
+}
+
+async fn send_cancellable(
+    req: reqwest::RequestBuilder,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
+    provider_label: &str,
+) -> Result<Option<reqwest::Response>, String> {
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    tokio::select! {
+        biased;
+        _ = cancel_notify.notified() => Ok(None),
+        res = req.send() => {
+            let resp = res.map_err(|e| format!("{provider_label} request failed: {e}"))?;
+            Ok(Some(resp))
+        }
+    }
+}
+
+async fn stream_sse_response<F>(
+    resp: reqwest::Response,
+    provider_label: &str,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
+    on_event: &Channel<AiStreamEvent>,
+    mut extract_delta: F,
+) -> Result<(String, bool), String>
+where
+    F: FnMut(&serde_json::Value) -> Option<String>,
+{
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -157,8 +239,25 @@ async fn stream_openai_compat(
 
     let mut stream = resp.bytes_stream();
     let mut buffer = String::new();
+    let mut accumulated = String::new();
+    let mut cancelled = false;
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            cancelled = true;
+            break;
+        }
+        let next_chunk = tokio::select! {
+            biased;
+            _ = cancel_notify.notified() => {
+                cancelled = true;
+                break;
+            }
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
         let bytes = chunk.map_err(|e| format!("{provider_label} stream error: {e}"))?;
         buffer.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -170,27 +269,72 @@ async fn stream_openai_compat(
             }
             let payload = line.trim_start_matches("data:").trim();
             if payload == "[DONE]" {
-                let _ = on_event.send(AiStreamEvent::Done {
-                    provider: provider_label.to_string(),
-                });
-                return Ok(());
+                return Ok((accumulated, cancelled));
             }
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(payload) {
-                if let Some(delta) = json["choices"][0]["delta"]["content"].as_str() {
+                if let Some(delta) = extract_delta(&json) {
                     if !delta.is_empty() {
-                        let _ = on_event.send(AiStreamEvent::Delta {
-                            delta: delta.to_string(),
-                        });
+                        accumulated.push_str(&delta);
+                        let _ = on_event.send(AiStreamEvent::Delta { delta });
                     }
                 }
             }
         }
     }
 
-    let _ = on_event.send(AiStreamEvent::Done {
-        provider: provider_label.to_string(),
+    Ok((accumulated, cancelled))
+}
+
+async fn stream_openai_compat(
+    client: &reqwest::Client,
+    endpoint: &str,
+    api_key: Option<&str>,
+    model: &str,
+    messages: Vec<serde_json::Value>,
+    temperature: f32,
+    max_tokens: Option<u32>,
+    is_local: bool,
+    provider_label: &str,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
+    on_event: &Channel<AiStreamEvent>,
+) -> Result<(String, bool), String> {
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+        "temperature": temperature,
     });
-    Ok(())
+    if let Some(max_tok) = max_tokens {
+        body["max_tokens"] = serde_json::json!(max_tok);
+    }
+    if is_local {
+        body["repeat_penalty"] = serde_json::json!(1.12);
+        body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
+    }
+
+    let mut req = client.post(endpoint).json(&body);
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+
+    let Some(resp) = send_cancellable(req, cancel_flag, cancel_notify, provider_label).await? else {
+        return Ok((String::new(), true));
+    };
+
+    stream_sse_response(
+        resp,
+        provider_label,
+        cancel_flag,
+        cancel_notify,
+        on_event,
+        |json| {
+            json["choices"][0]["delta"]["content"]
+                .as_str()
+                .map(|s| s.to_string())
+        },
+    )
+    .await
 }
 
 fn sanitize_model_segment(model: &str, fallback: &str) -> String {
@@ -214,19 +358,17 @@ fn openai_chat_endpoint(base_url: &str) -> String {
 }
 
 async fn stream_gemini(
+    client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
     model: &str,
     provider_label: &str,
     system_prompt: &str,
     messages: &[ChatMessageInput],
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
     on_event: &Channel<AiStreamEvent>,
-) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
+) -> Result<(String, bool), String> {
     let contents: Vec<serde_json::Value> = messages
         .iter()
         .map(|m| {
@@ -241,56 +383,35 @@ async fn stream_gemini(
     let root = base_url.trim().trim_end_matches('/');
     let url = format!("{root}/models/{model_id}:streamGenerateContent?alt=sse");
 
-    let resp = client
+    let req = client
         .post(&url)
         .header("x-goog-api-key", api_key)
         .json(&serde_json::json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("{provider_label} request failed: {e}"))?;
+        }));
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("{provider_label} HTTP {status}: {body}"));
-    }
+    let Some(resp) = send_cancellable(req, cancel_flag, cancel_notify, provider_label).await? else {
+        return Ok((String::new(), true));
+    };
 
-    let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("{provider_label} stream error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
-            buffer.drain(..=pos);
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let payload = line.trim_start_matches("data:").trim();
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(payload) {
-                if let Some(text) = json["candidates"][0]["content"]["parts"][0]["text"].as_str() {
-                    if !text.is_empty() {
-                        let _ = on_event.send(AiStreamEvent::Delta {
-                            delta: text.to_string(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    let _ = on_event.send(AiStreamEvent::Done {
-        provider: provider_label.to_string(),
-    });
-    Ok(())
+    stream_sse_response(
+        resp,
+        provider_label,
+        cancel_flag,
+        cancel_notify,
+        on_event,
+        |json| {
+            json["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .map(|s| s.to_string())
+        },
+    )
+    .await
 }
 
 async fn call_gemini_once(
+    client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -298,10 +419,6 @@ async fn call_gemini_once(
     user_msg: &str,
     temperature: f32,
 ) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
     let model_id = sanitize_model_segment(model, "gemini-2.5-flash");
     let root = base_url.trim().trim_end_matches('/');
     let url = format!("{root}/models/{model_id}:generateContent");
@@ -332,6 +449,7 @@ async fn call_gemini_once(
 }
 
 async fn stream_anthropic(
+    client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -339,12 +457,10 @@ async fn stream_anthropic(
     system_prompt: &str,
     messages: &[ChatMessageInput],
     temperature: f32,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
     on_event: &Channel<AiStreamEvent>,
-) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+) -> Result<(String, bool), String> {
     let root = base_url.trim().trim_end_matches('/');
     let url = if root.ends_with("/messages") {
         root.to_string()
@@ -360,7 +476,7 @@ async fn stream_anthropic(
             })
         })
         .collect();
-    let resp = client
+    let req = client
         .post(&url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
@@ -371,47 +487,31 @@ async fn stream_anthropic(
             "system": system_prompt,
             "stream": true,
             "messages": msg_list,
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("{provider_label} request failed: {e}"))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("{provider_label} HTTP {status}: {body}"));
-    }
-    let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("{provider_label} stream error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
-            buffer.drain(..=pos);
-            if !line.starts_with("data:") {
-                continue;
+        }));
+
+    let Some(resp) = send_cancellable(req, cancel_flag, cancel_notify, provider_label).await? else {
+        return Ok((String::new(), true));
+    };
+
+    stream_sse_response(
+        resp,
+        provider_label,
+        cancel_flag,
+        cancel_notify,
+        on_event,
+        |json| {
+            if json["type"].as_str() == Some("content_block_delta") {
+                json["delta"]["text"].as_str().map(|s| s.to_string())
+            } else {
+                None
             }
-            let payload = line.trim_start_matches("data:").trim();
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(payload) {
-                if json["type"].as_str() == Some("content_block_delta") {
-                    if let Some(text) = json["delta"]["text"].as_str() {
-                        if !text.is_empty() {
-                            let _ = on_event.send(AiStreamEvent::Delta {
-                                delta: text.to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _ = on_event.send(AiStreamEvent::Done {
-        provider: provider_label.to_string(),
-    });
-    Ok(())
+        },
+    )
+    .await
 }
 
 async fn call_anthropic_once(
+    client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -419,10 +519,6 @@ async fn call_anthropic_once(
     user_msg: &str,
     temperature: f32,
 ) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
     let root = base_url.trim().trim_end_matches('/');
     let url = if root.ends_with("/messages") {
         root.to_string()
@@ -459,25 +555,27 @@ async fn call_anthropic_once(
 }
 
 async fn call_openai_compat_once(
+    client: &reqwest::Client,
     endpoint: &str,
     api_key: Option<&str>,
     model: &str,
     system_prompt: &str,
     user_msg: &str,
     temperature: f32,
+    max_tokens: Option<u32>,
     is_local: bool,
 ) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
     let mut body = serde_json::json!({
         "model": model,
         "messages": build_openai_messages(system_prompt, &[ChatMessageInput { role: "user".to_string(), content: user_msg.to_string() }]),
         "stream": false,
         "temperature": temperature,
     });
+    if let Some(max_tok) = max_tokens {
+        body["max_tokens"] = serde_json::json!(max_tok);
+    }
     if is_local {
+        body["repeat_penalty"] = serde_json::json!(1.12);
         body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
     }
     let mut req = client.post(endpoint).json(&body);
@@ -546,8 +644,20 @@ pub async fn test_cloud_provider(provider: &str, model: Option<&str>) -> LocalHe
         .filter(|m| !m.is_empty())
         .unwrap_or(default_model);
 
+    let client = match build_temp_http_client() {
+        Ok(c) => c,
+        Err(e) => {
+            return LocalHealthResult {
+                healthy: false,
+                latency_ms: 0,
+                message: e,
+            }
+        }
+    };
+
     let res = if provider == "gemini" {
         call_gemini_once(
+            &client,
             "https://generativelanguage.googleapis.com/v1beta",
             &key,
             chosen_model,
@@ -557,7 +667,18 @@ pub async fn test_cloud_provider(provider: &str, model: Option<&str>) -> LocalHe
         )
         .await
     } else {
-        call_openai_compat_once(endpoint, Some(&key), chosen_model, "Reply with OK.", "Ping", 0.0, false).await
+        call_openai_compat_once(
+            &client,
+            endpoint,
+            Some(&key),
+            chosen_model,
+            "Reply with OK.",
+            "Ping",
+            0.0,
+            Some(32),
+            false,
+        )
+        .await
     };
 
     let elapsed = started.elapsed().as_millis() as u64;
@@ -585,6 +706,17 @@ pub async fn test_external_provider(id: &str) -> LocalHealthResult {
         };
     };
 
+    let client = match build_temp_http_client() {
+        Ok(c) => c,
+        Err(e) => {
+            return LocalHealthResult {
+                healthy: false,
+                latency_ms: 0,
+                message: e,
+            }
+        }
+    };
+
     let res = match provider.kind.as_str() {
         "gemini" => {
             let Some(k) = key.as_deref() else {
@@ -594,7 +726,16 @@ pub async fn test_external_provider(id: &str) -> LocalHealthResult {
                     message: format!("API key required for {}.", provider.name),
                 };
             };
-            call_gemini_once(&provider.base_url, k, &provider.model_id, "Reply with OK.", "Ping", 0.0).await
+            call_gemini_once(
+                &client,
+                &provider.base_url,
+                k,
+                &provider.model_id,
+                "Reply with OK.",
+                "Ping",
+                0.0,
+            )
+            .await
         }
         "anthropic" => {
             let Some(k) = key.as_deref() else {
@@ -604,17 +745,28 @@ pub async fn test_external_provider(id: &str) -> LocalHealthResult {
                     message: format!("API key required for {}.", provider.name),
                 };
             };
-            call_anthropic_once(&provider.base_url, k, &provider.model_id, "Reply with OK.", "Ping", 0.0).await
+            call_anthropic_once(
+                &client,
+                &provider.base_url,
+                k,
+                &provider.model_id,
+                "Reply with OK.",
+                "Ping",
+                0.0,
+            )
+            .await
         }
         _ => {
             let endpoint = openai_chat_endpoint(&provider.base_url);
             call_openai_compat_once(
+                &client,
                 &endpoint,
                 key.as_deref(),
                 &provider.model_id,
                 "Reply with OK.",
                 "Ping",
                 0.0,
+                Some(32),
                 false,
             )
             .await
@@ -636,38 +788,17 @@ pub async fn test_external_provider(id: &str) -> LocalHealthResult {
     }
 }
 
-async fn ensure_local_server_ready(
-    sidecar: &SidecarState,
-    local_port: u16,
-    desired_local_model: &str,
-) -> Result<u16, String> {
-    let status = get_local_status(sidecar, local_port);
-    if !status.binary_installed || !status.model_installed {
-        return Err(
-            "LuminaFlow AI is not downloaded yet. Click Download LuminaFlow AI in Settings."
-                .to_string(),
-        );
-    }
-    let need_switch = status
-        .active_model
-        .as_deref()
-        .map(|m| m != desired_local_model)
-        .unwrap_or(true);
-    if !status.server_running || need_switch {
-        start_server(sidecar, local_port, Some(desired_local_model))?;
-        let _ = wait_for_server_ready(status.port, 15_000).await;
-    }
-    Ok(status.port)
-}
-
 pub fn build_openai_messages(
     system_prompt: &str,
     messages: &[ChatMessageInput],
 ) -> Vec<serde_json::Value> {
-    let mut out = vec![serde_json::json!({
-        "role": "system",
-        "content": system_prompt
-    })];
+    let mut out = Vec::with_capacity(messages.len() + 1);
+    if !system_prompt.trim().is_empty() {
+        out.push(serde_json::json!({
+            "role": "system",
+            "content": system_prompt
+        }));
+    }
     for m in messages {
         out.push(serde_json::json!({
             "role": m.role,
@@ -675,6 +806,46 @@ pub fn build_openai_messages(
         }));
     }
     out
+}
+
+async fn run_local_json_structuring(
+    state: &AiRouterState,
+    url: &str,
+    desired_local_model: &str,
+    display_label: &str,
+    action: &str,
+    text: &str,
+    temperature: f32,
+    max_tokens: u32,
+) -> Result<String, String> {
+    let chunks = chunk_note_for_budget(text, 2800);
+    if chunks.is_empty() {
+        return Ok(String::new());
+    }
+    let mut rendered_chunks: Vec<String> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        if state.cancel_flag.load(Ordering::SeqCst) {
+            return Err("AI task cancelled.".to_string());
+        }
+        let (sys, user_msg) = build_inline_prompt(action, &chunk);
+        let raw = tokio::select! {
+            biased;
+            _ = state.cancel_notify.notified() => return Err("AI task cancelled.".to_string()),
+            res = call_openai_compat_once(
+                &state.http,
+                url,
+                None,
+                desired_local_model,
+                sys,
+                &user_msg,
+                temperature,
+                Some(max_tokens),
+                true,
+            ) => res.map_err(|e| format!("{display_label} did not respond: {e}"))?,
+        };
+        rendered_chunks.push(structured_json_to_markdown(action, &chunk, &raw));
+    }
+    Ok(rendered_chunks.join("\n\n"))
 }
 
 pub async fn route_and_stream(
@@ -688,6 +859,15 @@ pub async fn route_and_stream(
     selected_model: Option<&str>,
     on_event: &Channel<AiStreamEvent>,
 ) -> Result<String, String> {
+    let Ok(_task_guard) = state.task_lock.try_lock() else {
+        let msg = "AI is busy with another task. Wait for it to finish or stop it first.".to_string();
+        let _ = on_event.send(AiStreamEvent::Error {
+            message: msg.clone(),
+        });
+        return Err(msg);
+    };
+    state.cancel_flag.store(false, Ordering::SeqCst);
+
     let manifest = load_manifest();
     let target = selected_provider
         .map(|s| s.trim())
@@ -700,12 +880,15 @@ pub async fn route_and_stream(
             "gemini" => match key.as_deref() {
                 Some(k) => {
                     stream_gemini(
+                        &state.http,
                         &ext.base_url,
                         k,
                         &ext.model_id,
                         &ext.name,
                         system_prompt,
                         &messages,
+                        &state.cancel_flag,
+                        &state.cancel_notify,
                         on_event,
                     )
                     .await
@@ -715,6 +898,7 @@ pub async fn route_and_stream(
             "anthropic" => match key.as_deref() {
                 Some(k) => {
                     stream_anthropic(
+                        &state.http,
                         &ext.base_url,
                         k,
                         &ext.model_id,
@@ -722,6 +906,8 @@ pub async fn route_and_stream(
                         system_prompt,
                         &messages,
                         manifest.runtime.chat_temperature,
+                        &state.cancel_flag,
+                        &state.cancel_notify,
                         on_event,
                     )
                     .await
@@ -731,13 +917,17 @@ pub async fn route_and_stream(
             _ => {
                 let endpoint = openai_chat_endpoint(&ext.base_url);
                 stream_openai_compat(
+                    &state.http,
                     &endpoint,
                     key.as_deref(),
                     &ext.model_id,
                     build_openai_messages(system_prompt, &messages),
                     manifest.runtime.chat_temperature,
+                    None,
                     false,
                     &ext.name,
+                    &state.cancel_flag,
+                    &state.cancel_notify,
                     on_event,
                 )
                 .await
@@ -745,7 +935,10 @@ pub async fn route_and_stream(
         };
 
         return match result {
-            Ok(()) => {
+            Ok((_acc, _cancelled)) => {
+                let _ = on_event.send(AiStreamEvent::Done {
+                    provider: ext.name.clone(),
+                });
                 state.breaker.record_success(target);
                 Ok(ext.name)
             }
@@ -775,31 +968,41 @@ pub async fn route_and_stream(
 
         let result = if target == "gemini" {
             stream_gemini(
+                &state.http,
                 "https://generativelanguage.googleapis.com/v1beta",
                 &key,
                 chosen_model,
                 label,
                 system_prompt,
                 &messages,
+                &state.cancel_flag,
+                &state.cancel_notify,
                 on_event,
             )
             .await
         } else {
             stream_openai_compat(
+                &state.http,
                 endpoint,
                 Some(&key),
                 chosen_model,
                 build_openai_messages(system_prompt, &messages),
                 manifest.runtime.chat_temperature,
+                None,
                 false,
                 label,
+                &state.cancel_flag,
+                &state.cancel_notify,
                 on_event,
             )
             .await
         };
 
         return match result {
-            Ok(()) => {
+            Ok((_acc, _cancelled)) => {
+                let _ = on_event.send(AiStreamEvent::Done {
+                    provider: label.to_string(),
+                });
                 state.breaker.record_success(target);
                 Ok(label.to_string())
             }
@@ -814,6 +1017,7 @@ pub async fn route_and_stream(
     }
 
     // 3. Built-in LuminaFlow AI or User-Imported Custom Local GGUF
+    let _req_guard = state.sidecar.begin_request();
     let cfg = load_local_config();
     let desired_local_model = if target == "local_custom" {
         selected_model
@@ -829,7 +1033,7 @@ pub async fn route_and_stream(
         manifest.brand_name.clone()
     };
 
-    let port = match ensure_local_server_ready(&state.sidecar, local_port, &desired_local_model).await {
+    let port = match ensure_local_server_running(&state.sidecar, local_port, &desired_local_model).await {
         Ok(p) => p,
         Err(msg) => {
             let _ = on_event.send(AiStreamEvent::Error {
@@ -839,21 +1043,89 @@ pub async fn route_and_stream(
         }
     };
 
+    let ctx = effective_context_size(&cfg);
+    let trimmed_messages = trim_messages_to_budget(
+        system_prompt,
+        &messages,
+        ctx,
+        manifest.runtime.chat_max_tokens,
+    );
+    let last_user_text = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+
     let endpoint = format!("http://127.0.0.1:{port}/v1/chat/completions");
-    let payload = build_openai_messages(system_prompt, &messages);
+
+    // Route messy-note structuring requests in Chat through the fine-tuned JSON->Markdown pipeline
+    // so the 0.8B model never mixes `[[ACTION:...]]` tags with JSON keys or hits `|due=` loops.
+    if let Some(note_body) = extract_chat_structuring_note(&last_user_text) {
+        return match run_local_json_structuring(
+            state,
+            &endpoint,
+            &desired_local_model,
+            &display_label,
+            "structure",
+            &note_body,
+            manifest.runtime.structure_temperature,
+            manifest.runtime.structure_max_tokens,
+        )
+        .await
+        {
+            Ok(structured_md) => {
+                if !structured_md.is_empty() {
+                    let _ = on_event.send(AiStreamEvent::Delta {
+                        delta: structured_md,
+                    });
+                }
+                let _ = on_event.send(AiStreamEvent::Done {
+                    provider: display_label.clone(),
+                });
+                Ok(display_label)
+            }
+            Err(err) => {
+                let _ = on_event.send(AiStreamEvent::Error {
+                    message: err.clone(),
+                });
+                Err(err)
+            }
+        };
+    }
+
+    let payload = build_openai_messages(system_prompt, &trimmed_messages);
     match stream_openai_compat(
+        &state.http,
         &endpoint,
         None,
         &desired_local_model,
         payload,
-        manifest.runtime.chat_temperature,
+        cfg.temperature.clamp(0.0, 1.5),
+        Some(manifest.runtime.chat_max_tokens),
         true,
         &display_label,
+        &state.cancel_flag,
+        &state.cancel_notify,
         on_event,
     )
     .await
     {
-        Ok(()) => Ok(display_label),
+        Ok((accumulated, cancelled)) => {
+            if !cancelled {
+                if let Some(action_tag) =
+                    synthesize_missing_workspace_action(&last_user_text, &accumulated)
+                {
+                    let _ = on_event.send(AiStreamEvent::Delta {
+                        delta: format!("\n{action_tag}"),
+                    });
+                }
+            }
+            let _ = on_event.send(AiStreamEvent::Done {
+                provider: display_label.clone(),
+            });
+            Ok(display_label)
+        }
         Err(err) => {
             let msg = format!("{display_label} is not ready yet ({err}).");
             let _ = on_event.send(AiStreamEvent::Error {
@@ -874,8 +1146,14 @@ pub async fn run_inline_once(
     selected_provider: Option<&str>,
     selected_model: Option<&str>,
 ) -> Result<(String, String), String> {
+    let Ok(_task_guard) = state.task_lock.try_lock() else {
+        return Err(
+            "AI is busy with another task. Wait for it to finish or stop it first.".to_string(),
+        );
+    };
+    state.cancel_flag.store(false, Ordering::SeqCst);
+
     let manifest = load_manifest();
-    let (sys, user_msg) = build_inline_prompt(action, text);
     let is_structure_action = matches!(
         action,
         "structure"
@@ -898,28 +1176,31 @@ pub async fn run_inline_once(
 
     // 1. User-added External API Provider
     if let Some((ext, key)) = get_external_provider(target) {
+        let (sys, user_msg) = build_cloud_inline_prompt(action, text);
         let raw = match ext.kind.as_str() {
             "gemini" => {
                 let k = key
                     .as_deref()
                     .ok_or_else(|| format!("API key required for {}.", ext.name))?;
-                call_gemini_once(&ext.base_url, k, &ext.model_id, sys, &user_msg, temp).await?
+                call_gemini_once(&state.http, &ext.base_url, k, &ext.model_id, sys, &user_msg, temp).await?
             }
             "anthropic" => {
                 let k = key
                     .as_deref()
                     .ok_or_else(|| format!("API key required for {}.", ext.name))?;
-                call_anthropic_once(&ext.base_url, k, &ext.model_id, sys, &user_msg, temp).await?
+                call_anthropic_once(&state.http, &ext.base_url, k, &ext.model_id, sys, &user_msg, temp).await?
             }
             _ => {
                 let endpoint = openai_chat_endpoint(&ext.base_url);
                 call_openai_compat_once(
+                    &state.http,
                     &endpoint,
                     key.as_deref(),
                     &ext.model_id,
                     sys,
                     &user_msg,
                     temp,
+                    None,
                     false,
                 )
                 .await?
@@ -935,6 +1216,7 @@ pub async fn run_inline_once(
 
     // 2. Legacy Cloud Provider fallback
     if let Some((label, endpoint, default_model)) = cloud_provider_meta(target) {
+        let (sys, user_msg) = build_cloud_inline_prompt(action, text);
         let Some(key) = get_api_key(target) else {
             return Err(format!("No API key configured for {label}. Add it in Settings."));
         };
@@ -945,6 +1227,7 @@ pub async fn run_inline_once(
 
         let raw = if target == "gemini" {
             call_gemini_once(
+                &state.http,
                 "https://generativelanguage.googleapis.com/v1beta",
                 &key,
                 chosen_model,
@@ -954,8 +1237,18 @@ pub async fn run_inline_once(
             )
             .await?
         } else {
-            call_openai_compat_once(endpoint, Some(&key), chosen_model, sys, &user_msg, temp, false)
-                .await?
+            call_openai_compat_once(
+                &state.http,
+                endpoint,
+                Some(&key),
+                chosen_model,
+                sys,
+                &user_msg,
+                temp,
+                None,
+                false,
+            )
+            .await?
         };
         let final_text = if is_structure_action && action != "extract_todos" {
             guard_structured_output(text, &raw)
@@ -966,6 +1259,7 @@ pub async fn run_inline_once(
     }
 
     // 3. Built-in LuminaFlow AI or Custom Local GGUF
+    let _req_guard = state.sidecar.begin_request();
     let cfg = load_local_config();
     let desired_local_model = if target == "local_custom" {
         selected_model
@@ -981,13 +1275,50 @@ pub async fn run_inline_once(
         manifest.brand_name.clone()
     };
 
-    let port = ensure_local_server_ready(&state.sidecar, local_port, &desired_local_model).await?;
+    let port = ensure_local_server_running(&state.sidecar, local_port, &desired_local_model).await?;
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-    let raw = call_openai_compat_once(&url, None, &desired_local_model, sys, &user_msg, temp, true)
-        .await
-        .map_err(|e| format!("{display_label} did not respond: {e}"))?;
+    let max_tok = Some(manifest.runtime.structure_max_tokens);
+
+    if is_json_structuring_action(action) {
+        let out = run_local_json_structuring(
+            state,
+            &url,
+            &desired_local_model,
+            &display_label,
+            action,
+            text,
+            temp,
+            manifest.runtime.structure_max_tokens,
+        )
+        .await?;
+        return Ok((out, display_label));
+    }
+
+    let ctx = effective_context_size(&cfg);
+    let safe_chars = (ctx
+        .saturating_sub(manifest.runtime.structure_max_tokens)
+        .saturating_sub(256)
+        .max(256) as usize)
+        .saturating_mul(3);
+    let bounded_text = truncate_to_char_budget(text, safe_chars);
+    let (sys, user_msg) = build_inline_prompt(action, &bounded_text);
+    let raw = tokio::select! {
+        biased;
+        _ = state.cancel_notify.notified() => return Err("AI task cancelled.".to_string()),
+        res = call_openai_compat_once(
+            &state.http,
+            &url,
+            None,
+            &desired_local_model,
+            sys,
+            &user_msg,
+            temp,
+            max_tok,
+            true,
+        ) => res.map_err(|e| format!("{display_label} did not respond: {e}"))?,
+    };
     let final_text = if is_structure_action && action != "extract_todos" {
-        guard_structured_output(text, &raw)
+        guard_structured_output(&bounded_text, &raw)
     } else {
         strip_think_tags(&raw)
     };
@@ -1022,5 +1353,30 @@ mod tests {
         assert!(cb.is_open("gemini"));
         cb.record_success("gemini");
         assert!(!cb.is_open("gemini"));
+    }
+
+    #[test]
+    fn trim_messages_preserves_latest_and_fits_budget() {
+        let msgs: Vec<ChatMessageInput> = (0..12)
+            .map(|i| ChatMessageInput {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
+                content: format!("Turn {i}: {}", "word ".repeat(120)),
+            })
+            .collect();
+        let trimmed = trim_messages_to_budget(LUMINAFLOW_CORE_PROMPT, &msgs, 2048, 512);
+        assert!(trimmed.len() < msgs.len());
+        assert_eq!(trimmed.last().unwrap().content, msgs.last().unwrap().content);
+    }
+
+    #[test]
+    fn router_state_enforces_single_flight_lock_and_cancel() {
+        let state = AiRouterState::default();
+        assert!(!state.cancel_active_task());
+        let guard = state.task_lock.try_lock().expect("first lock succeeds");
+        assert!(state.task_lock.try_lock().is_err(), "concurrent lock rejected");
+        assert!(state.cancel_active_task());
+        assert!(state.cancel_flag.load(Ordering::SeqCst));
+        drop(guard);
+        assert!(state.task_lock.try_lock().is_ok());
     }
 }

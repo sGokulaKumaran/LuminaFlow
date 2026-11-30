@@ -2,13 +2,19 @@ import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import {
   AI_MANIFEST,
+  chunkNoteForBudget,
   CLOUD_MODELS_STORAGE_KEY,
   CLOUD_PROVIDER_CATALOG,
+  extractChatStructuringNote,
   readCloudModelsMap,
   readSelectedAiTarget,
+  structuredJsonToMarkdown,
+  synthesizeMissingWorkspaceAction,
   TARGET_STORAGE_KEY,
+  trimMessagesToBudget,
 } from '../lib/aiManifest';
 import {
+  aiCancelActiveTask,
   aiChatStream,
   aiDeleteApiKey,
   aiDeleteProvider,
@@ -62,28 +68,60 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+function cleanActionField(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/\]{1,2}$/, '')
+    .replace(/^<+|>+$/g, '')
+    .trim();
+}
+
+/**
+ * Strips complete or in-progress [[ACTION:... blocks during live streaming so raw bracketed
+ * tokens or repetition loops never flicker or overflow mid-stream.
+ */
+export function stripLiveActionMarkup(text: string): string {
+  let out = text.replace(/\[\[ACTION:(?:CREATE_TODO|CREATE_NOTE)\|[^\n]*?(?:\]\]|$)/g, '');
+  const partialIdx = out.indexOf('[[ACTION:');
+  if (partialIdx >= 0) {
+    out = out.slice(0, partialIdx);
+  }
+  return out.trim();
+}
+
 /**
  * Parses LuminaFlow [[ACTION:CREATE_TODO|...]] and [[ACTION:CREATE_NOTE|...]]
- * blocks from assistant output into one-click applyable proposals.
+ * blocks from assistant output into one-click applyable proposals, salvaging valid fields
+ * and stripping malformed brackets or trailing |key=val repetition loops.
  */
 export function parseAiActionProposals(text: string): {
   cleanText: string;
   actions: AiActionProposal[];
 } {
   const actions: AiActionProposal[] = [];
-  const regex = /\[\[ACTION:(CREATE_TODO|CREATE_NOTE)\|([^\]]+)\]\]/g;
+  const regex = /\[\[ACTION:(CREATE_TODO|CREATE_NOTE)\|([^\n]*?)(?:\]\]|$)/g;
   let idx = 0;
 
   const cleanText = text
-    .replace(regex, (_full, kind: string, body: string) => {
+    .replace(regex, (_full, kind: string, rawBody: string) => {
+      // If the 0.8B model closed notes with a stray `]` before hallucinated `|category=...` / `|due=...`
+      const coreBody = rawBody.split(/\]\|/)[0];
       const fields = new Map<string, string>();
-      for (const part of body.split('|')) {
+      for (const part of coreBody.split('|')) {
         const eq = part.indexOf('=');
         if (eq > 0) {
-          fields.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+          const k = part.slice(0, eq).trim().toLowerCase();
+          if (!fields.has(k)) {
+            fields.set(k, cleanActionField(part.slice(eq + 1)));
+          }
         }
       }
-      const title = fields.get('title') || 'Untitled';
+      const title =
+        fields.get('title') ||
+        fields.get('task') ||
+        fields.get('name') ||
+        'Untitled';
       if (kind === 'CREATE_TODO') {
         const rawPrio = (fields.get('priority') || 'p2').toLowerCase();
         const priority: TaskPriority =
@@ -111,6 +149,7 @@ export function parseAiActionProposals(text: string): {
       }
       return '';
     })
+    .replace(/(?:\|[a-z_]+=\S*){3,}/gi, '')
     .trim();
 
   return { cleanText, actions };
@@ -456,6 +495,13 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
   sendMessage: async (text, attachedContext) => {
     const trimmed = text.trim();
     if (!trimmed || get().isStreaming) return;
+    if (useAppStore.getState().aiStatus !== 'idle') {
+      set({
+        error:
+          'AI is busy finishing another task. Wait for it to finish or stop it first.',
+      });
+      return;
+    }
 
     const userContent = attachedContext
       ? `${trimmed}\n\n---\nContext:\n${attachedContext}`
@@ -632,18 +678,83 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
         }
 
         // Local built-in LuminaFlow AI or custom local GGUF via /llama-api proxy
+        const chatStructNote = extractChatStructuringNote(userContent);
+        if (chatStructNote) {
+          const chunks = chunkNoteForBudget(chatStructNote, 2800);
+          const rendered: string[] = [];
+          for (const chunk of chunks) {
+            const resp = await fetch('/llama-api/v1/chat/completions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                model: effectiveModelId || AI_MANIFEST.modelFilename,
+                temperature: AI_MANIFEST.runtime.structureTemperature,
+                max_tokens: AI_MANIFEST.runtime.structureMaxTokens ?? 640,
+                repeat_penalty: 1.12,
+                stream: false,
+                chat_template_kwargs: { enable_thinking: false },
+                messages: [
+                  {
+                    role: 'user',
+                    content: `Structure the following input into JSON:\n${chunk}`,
+                  },
+                ],
+              }),
+            });
+            if (!resp.ok) {
+              throw new Error(
+                `${AI_MANIFEST.brandName} returned HTTP ${resp.status}`,
+              );
+            }
+            const data = (await resp.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            rendered.push(
+              structuredJsonToMarkdown(
+                'structure',
+                chunk,
+                data.choices?.[0]?.message?.content ?? '',
+              ),
+            );
+          }
+          const finalMd = rendered.join('\n\n');
+          set((s) => ({
+            isStreaming: false,
+            messages: s.messages.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: finalMd,
+                    actions: [],
+                    provider: target.label || AI_MANIFEST.brandName,
+                  }
+                : m,
+            ),
+          }));
+          return;
+        }
+
+        const trimmedHistory = trimMessagesToBudget(
+          cfg.system_prompt,
+          historyPayload,
+          cfg.context_size || AI_MANIFEST.runtime.contextSize,
+          AI_MANIFEST.runtime.chatMaxTokens ?? 512,
+        );
         const resp = await fetch('/llama-api/v1/chat/completions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
             model: effectiveModelId || AI_MANIFEST.modelFilename,
-            temperature: AI_MANIFEST.runtime.chatTemperature,
+            temperature: cfg.temperature ?? AI_MANIFEST.runtime.chatTemperature,
+            max_tokens: AI_MANIFEST.runtime.chatMaxTokens ?? 512,
+            repeat_penalty: 1.12,
             stream: true,
             chat_template_kwargs: { enable_thinking: false },
             messages: [
               { role: 'system', content: cfg.system_prompt },
-              ...historyPayload,
+              ...trimmedHistory,
             ],
           }),
         });
@@ -675,7 +786,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
               const delta = json.choices?.[0]?.delta?.content;
               if (delta) {
                 accumulated += delta;
-                const cleanLive = stripThinkTags(accumulated);
+                const cleanLive = stripLiveActionMarkup(stripThinkTags(accumulated));
                 set((s) => ({
                   messages: s.messages.map((m) =>
                     m.id === assistantId ? { ...m, content: cleanLive } : m,
@@ -688,7 +799,14 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
           }
         }
 
-        const parsed = parseAiActionProposals(stripThinkTags(accumulated));
+        const fallbackTag = synthesizeMissingWorkspaceAction(
+          trimmed,
+          accumulated,
+        );
+        const finalAccumulated = fallbackTag
+          ? `${accumulated}\n${fallbackTag}`
+          : accumulated;
+        const parsed = parseAiActionProposals(stripThinkTags(finalAccumulated));
         set((s) => ({
           isStreaming: false,
           messages: s.messages.map((m) =>
@@ -733,9 +851,10 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
         (ev) => {
           if (ev.type === 'delta' && ev.delta) {
             accumulated += ev.delta;
+            const cleanLive = stripLiveActionMarkup(stripThinkTags(accumulated));
             set((s) => ({
               messages: s.messages.map((m) =>
-                m.id === assistantId ? { ...m, content: accumulated } : m,
+                m.id === assistantId ? { ...m, content: cleanLive } : m,
               ),
             }));
           } else if (ev.type === 'done') {
@@ -774,6 +893,9 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
   stopStreaming: () => {
     activeBrowserAbort?.abort();
     activeBrowserAbort = null;
+    if (isTauriRuntime()) {
+      void aiCancelActiveTask().catch(() => {});
+    }
     set({ isStreaming: false });
     useAppStore.getState().setAiStatus('idle');
   },
