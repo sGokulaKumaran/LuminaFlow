@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 370" width="1100" height="370" role="img" aria-label="LuminaFlow Architecture: React Frontend, Tauri v2 Rust Backend, SQLite FTS5, and Hybrid Local or Cloud AI Router">
+  <defs>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="60%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <pattern id="archGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94A3B8" opacity="0.12"/>
+    </pattern>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    @keyframes packetFlow {
+      to { stroke-dashoffset: -36; }
+    }
+    @keyframes statusPulse {
+      0%, 100% { opacity: 0.45; transform: scale(0.92); }
+      50% { opacity: 1; transform: scale(1.15); }
+    }
+    .flow-cyan { stroke-dasharray: 8 10; animation: packetFlow 1.5s linear infinite; }
+    .flow-indigo { stroke-dasharray: 8 10; animation: packetFlow 1.9s linear infinite; }
+    .live-dot { transform-origin: center; animation: statusPulse 2s ease-in-out infinite; }
+  </style>
+
+  <!-- Outer Card -->
+  <rect x="2" y="2" width="1096" height="366" rx="18" fill="#141413" stroke="#2D2D2A" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1096" height="366" rx="18" fill="url(#archGrid)"/>
+
+  <!-- Header -->
+  <text x="36" y="40" class="sans" font-size="16" font-weight="700" fill="#F8FAFC">LuminaFlow System Architecture</text>
+  <text x="36" y="60" class="mono" font-size="11" fill="#94A3B8">Local-First Desktop Core · Tauri v2 + Rust + SQLite FTS5 + llama.cpp Sidecar</text>
+  <rect x="850" y="24" width="214" height="28" rx="14" fill="#1E1E24" stroke="#4F46E5"/>
+  <circle cx="868" cy="38" r="4.5" fill="#22D3EE" class="live-dot"/>
+  <text x="880" y="42" class="mono" font-size="10.5" fill="#E0F2FE">127.0.0.1:11435 · Offline Ready</text>
+
+  <!-- Connectors -->
+  <!-- UI -> Stores -->
+  <path d="M 274 188 L 320 188" stroke="#334155" stroke-width="2"/>
+  <path d="M 274 188 L 320 188" stroke="#22D3EE" stroke-width="2.5" class="flow-cyan"/>
+
+  <!-- Stores -> Rust IPC -->
+  <path d="M 480 188 L 534 188" stroke="#334155" stroke-width="2"/>
+  <path d="M 480 188 L 534 188" stroke="#818CF8" stroke-width="2.5" class="flow-indigo"/>
+
+  <!-- Rust -> SQLite -->
+  <path d="M 754 136 C 792 136, 796 116, 826 116" fill="none" stroke="#334155" stroke-width="2"/>
+  <path d="M 754 136 C 792 136, 796 116, 826 116" fill="none" stroke="#38BDF8" stroke-width="2.2" class="flow-cyan"/>
+
+  <!-- Rust -> Local AI -->
+  <path d="M 754 214 C 792 214, 796 206, 826 206" fill="none" stroke="#334155" stroke-width="2"/>
+  <path d="M 754 214 C 792 214, 796 206, 826 206" fill="none" stroke="#22D3EE" stroke-width="2.5" class="flow-cyan"/>
+
+  <!-- Rust -> Cloud Optional -->
+  <path d="M 754 246 C 792 246, 796 294, 826 294" fill="none" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 5"/>
+
+  <!-- Column 1: React UI -->
+  <rect x="34" y="88" width="240" height="248" rx="14" fill="#1B1B1A" stroke="#334155"/>
+  <rect x="34" y="88" width="240" height="32" rx="14" fill="#232321"/>
+  <text x="50" y="109" class="mono" font-size="11" font-weight="700" fill="#22D3EE">FRONTEND · REACT 18</text>
+
+  <rect x="48" y="132" width="212" height="44" rx="8" fill="#141413" stroke="#2E3646"/>
+  <text x="60" y="150" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">Notes &amp; Freestyle Canvas</text>
+  <text x="60" y="166" class="mono" font-size="10" fill="#94A3B8">TipTap 2.27 · Ink · Shapes · Undo</text>
+
+  <rect x="48" y="186" width="212" height="44" rx="8" fill="#141413" stroke="#2E3646"/>
+  <text x="60" y="204" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">Tactical &amp; Strategic To-Dos</text>
+  <text x="60" y="220" class="mono" font-size="10" fill="#94A3B8">List · Kanban · Subtasks · Views</text>
+
+  <rect x="48" y="240" width="212" height="44" rx="8" fill="#141413" stroke="#2E3646"/>
+  <text x="60" y="258" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">AI Chat &amp; Ctrl+J Panel</text>
+  <text x="60" y="274" class="mono" font-size="10" fill="#94A3B8">Inline Rewrite · Action Proposals</text>
+
+  <rect x="48" y="294" width="212" height="30" rx="8" fill="#141413" stroke="#2E3646"/>
+  <text x="60" y="313" class="mono" font-size="10" fill="#CBD5E1">Cmd+K Palette · Dark/Light/System</text>
+
+  <!-- Column 2: Zustand + Fallback -->
+  <rect x="320" y="114" width="160" height="184" rx="14" fill="#1B1B1A" stroke="#4F46E5"/>
+  <text x="400" y="140" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#A5B4FC">STATE &amp; BRIDGE</text>
+  <text x="400" y="164" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">Zustand Stores</text>
+  <text x="400" y="182" text-anchor="middle" class="mono" font-size="10" fill="#94A3B8">useApp · useNotes</text>
+  <text x="400" y="197" text-anchor="middle" class="mono" font-size="10" fill="#94A3B8">useTodo · useAi</text>
+  <line x1="338" y1="214" x2="462" y2="214" stroke="#2E2E34"/>
+  <text x="400" y="234" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#E0F2FE">src/lib/tauri.ts</text>
+  <text x="400" y="252" text-anchor="middle" class="mono" font-size="9.5" fill="#94A3B8">63 IPC wrappers</text>
+  <text x="400" y="268" text-anchor="middle" class="mono" font-size="9.5" fill="#94A3B8">+ Browser fallback</text>
+  <text x="400" y="284" text-anchor="middle" class="mono" font-size="9.5" fill="#22D3EE">/llama-api proxy</text>
+
+  <!-- Column 3: Rust Backend -->
+  <rect x="534" y="88" width="220" height="248" rx="14" fill="#1B1B1A" stroke="#334155"/>
+  <rect x="534" y="88" width="220" height="32" rx="14" fill="#232321"/>
+  <text x="550" y="109" class="mono" font-size="11" font-weight="700" fill="#FDBA74">RUST BACKEND · TAURI V2</text>
+
+  <rect x="548" y="132" width="192" height="52" rx="8" fill="#141413" stroke="#2E3646"/>
+  <text x="560" y="152" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">70 Tauri Commands</text>
+  <text x="560" y="168" class="mono" font-size="10" fill="#94A3B8">ai (18) · notes (31) · todos (19)</text>
+
+  <rect x="548" y="194" width="192" height="68" rx="8" fill="#141413" stroke="#4F46E5"/>
+  <text x="560" y="214" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">AI Router &amp; Guard</text>
+  <text x="560" y="231" class="mono" font-size="10" fill="#22D3EE">prompts.rs · router.rs</text>
+  <text x="560" y="247" class="mono" font-size="10" fill="#94A3B8">Anti-hallucination · Breaker</text>
+
+  <rect x="548" y="272" width="192" height="52" rx="8" fill="#141413" stroke="#2E3646"/>
+  <text x="560" y="292" class="sans" font-size="12" font-weight="600" fill="#F8FAFC">OS Keyring Vault</text>
+  <text x="560" y="308" class="mono" font-size="10" fill="#94A3B8">Windows Credential Manager</text>
+
+  <!-- Column 4: Storage & Inference -->
+  <rect x="826" y="88" width="240" height="68" rx="12" fill="#1B1B1A" stroke="#38BDF8"/>
+  <text x="842" y="111" class="sans" font-size="12.5" font-weight="700" fill="#E0F2FE">SQLite (WAL) + FTS5</text>
+  <text x="842" y="129" class="mono" font-size="10" fill="#94A3B8">15 tables · 6 FTS5 triggers</text>
+  <text x="842" y="144" class="mono" font-size="10" fill="#38BDF8">BM25 search · strategic check-ins</text>
+
+  <rect x="826" y="170" width="240" height="86" rx="12" fill="#181F26" stroke="#22D3EE" stroke-width="1.6"/>
+  <circle cx="1046" cy="188" r="4" fill="#22D3EE" class="live-dot"/>
+  <text x="842" y="193" class="sans" font-size="12.5" font-weight="700" fill="#FFFFFF">llama-server Sidecar</text>
+  <text x="842" y="211" class="mono" font-size="10" fill="#22D3EE">Qwen3.5-0.8B-LuminaFlow-FT</text>
+  <text x="842" y="227" class="mono" font-size="10" fill="#CBD5E1">Vulkan GPU (-ngl 99) / CPU</text>
+  <text x="842" y="243" class="mono" font-size="9.5" fill="#94A3B8">enable_thinking: false · ctx 4096</text>
+
+  <rect x="826" y="270" width="240" height="66" rx="12" fill="#1B1B1A" stroke="#475569" stroke-dasharray="5 3"/>
+  <text x="842" y="292" class="sans" font-size="12" font-weight="600" fill="#CBD5E1">Optional Cloud / Custom APIs</text>
+  <text x="842" y="310" class="mono" font-size="10" fill="#94A3B8">OpenAI-Compat · Gemini · Claude</text>
+  <text x="842" y="325" class="mono" font-size="9.5" fill="#64748B">Opt-in · Local remains default</text>
+</svg>

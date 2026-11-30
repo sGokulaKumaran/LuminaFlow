@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 320" width="1100" height="320" role="img" aria-label="LuminaFlow: Lumina brings light and clarity; Flow guides raw thoughts smoothly into structured plans">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#4F46E5" stop-opacity="0.22"/>
+      <stop offset="48%" stop-color="#22D3EE" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#141413" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sparkAura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.95"/>
+      <stop offset="42%" stop-color="#22D3EE" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#4F46E5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="prismGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="55%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <linearGradient id="ribbonTop" x1="15%" y1="65%" x2="85%" y2="20%">
+      <stop offset="0%" stop-color="#93C5FD"/>
+      <stop offset="50%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="ribbonBottom" x1="15%" y1="65%" x2="85%" y2="20%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="52%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <linearGradient id="inStream" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#4F46E5" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="outStream" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.9"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94A3B8" opacity="0.14"/>
+    </pattern>
+  </defs>
+
+  <style>
+    .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    @keyframes flowDash {
+      to { stroke-dashoffset: -44; }
+    }
+    @keyframes sparkPulse {
+      0%, 100% { transform: scale(0.94); opacity: 0.88; }
+      50% { transform: scale(1.12); opacity: 1; }
+    }
+    @keyframes ribbonSpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    @keyframes floatSlow {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-4px); }
+    }
+    @keyframes floatSlowAlt {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(4px); }
+    }
+    .stream-anim {
+      stroke-dasharray: 8 14;
+      animation: flowDash 1.8s linear infinite;
+    }
+    .stream-anim-fast {
+      stroke-dasharray: 10 12;
+      animation: flowDash 1.4s linear infinite;
+    }
+    .spark-core {
+      transform-origin: 550px 142px;
+      animation: sparkPulse 2.8s ease-in-out infinite;
+    }
+    .ribbon-orbit {
+      transform-origin: 550px 142px;
+      animation: ribbonSpin 24s linear infinite;
+    }
+    .card-float-a { animation: floatSlow 4.8s ease-in-out infinite; }
+    .card-float-b { animation: floatSlowAlt 5.4s ease-in-out infinite; }
+  </style>
+
+  <!-- Canvas -->
+  <rect x="2" y="2" width="1096" height="316" rx="18" fill="#141413" stroke="#2D2D2A" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1096" height="316" rx="18" fill="url(#dotGrid)"/>
+  <rect x="2" y="2" width="1096" height="316" rx="18" fill="url(#bgGlow)"/>
+
+  <!-- Top Section Labels -->
+  <text x="175" y="42" text-anchor="middle" class="font-mono" font-size="11" letter-spacing="2.2" fill="#94A3B8">RAW THOUGHTS</text>
+  <text x="550" y="42" text-anchor="middle" class="font-mono" font-size="11" letter-spacing="2.2" fill="#22D3EE">LUMINA · CLARITY</text>
+  <text x="925" y="42" text-anchor="middle" class="font-mono" font-size="11" letter-spacing="2.2" fill="#E0F2FE">FLOW · STRUCTURED PLANS</text>
+
+  <!-- Incoming Streams (Raw -> Lumina) -->
+  <path d="M 310 88 C 390 88, 430 132, 488 142" fill="none" stroke="url(#inStream)" stroke-width="2" opacity="0.45"/>
+  <path d="M 310 88 C 390 88, 430 132, 488 142" fill="none" stroke="#818CF8" stroke-width="2.2" stroke-linecap="round" class="stream-anim"/>
+
+  <path d="M 326 148 C 398 148, 440 144, 488 142" fill="none" stroke="url(#inStream)" stroke-width="2" opacity="0.45"/>
+  <path d="M 326 148 C 398 148, 440 144, 488 142" fill="none" stroke="#4F46E5" stroke-width="2.2" stroke-linecap="round" class="stream-anim-fast"/>
+
+  <path d="M 310 210 C 390 210, 430 156, 488 142" fill="none" stroke="url(#inStream)" stroke-width="2" opacity="0.45"/>
+  <path d="M 310 210 C 390 210, 430 156, 488 142" fill="none" stroke="#22D3EE" stroke-width="2.2" stroke-linecap="round" class="stream-anim"/>
+
+  <!-- Outgoing Streams (Lumina -> Structured Flow) -->
+  <path d="M 612 142 C 670 132, 710 88, 790 88" fill="none" stroke="url(#outStream)" stroke-width="2" opacity="0.45"/>
+  <path d="M 612 142 C 670 132, 710 88, 790 88" fill="none" stroke="#22D3EE" stroke-width="2.4" stroke-linecap="round" class="stream-anim-fast"/>
+
+  <path d="M 612 142 C 660 144, 702 148, 774 148" fill="none" stroke="url(#outStream)" stroke-width="2" opacity="0.45"/>
+  <path d="M 612 142 C 660 144, 702 148, 774 148" fill="none" stroke="#E0F2FE" stroke-width="2.4" stroke-linecap="round" class="stream-anim"/>
+
+  <path d="M 612 142 C 670 156, 710 210, 790 210" fill="none" stroke="url(#outStream)" stroke-width="2" opacity="0.45"/>
+  <path d="M 612 142 C 670 156, 710 210, 790 210" fill="none" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round" class="stream-anim-fast"/>
+
+  <!-- Left Unstructured Note Fragments -->
+  <g class="card-float-a">
+    <rect x="44" y="64" width="266" height="48" rx="10" fill="#1D1D1B" stroke="#334155" stroke-dasharray="4 3"/>
+    <circle cx="62" cy="88" r="4" fill="#F59E0B"/>
+    <text x="76" y="84" class="font-mono" font-size="11.5" fill="#CBD5E1">brain dump: office chair, fix auth</text>
+    <text x="76" y="100" class="font-mono" font-size="10.5" fill="#64748B">draft · messy · unorganized</text>
+  </g>
+
+  <g class="card-float-b">
+    <rect x="60" y="124" width="266" height="48" rx="10" fill="#1D1D1B" stroke="#334155" stroke-dasharray="4 3"/>
+    <circle cx="78" cy="148" r="4" fill="#A855F7"/>
+    <text x="92" y="144" class="font-mono" font-size="11.5" fill="#CBD5E1">Sam: move sync to tmrw 10am?</text>
+    <text x="92" y="160" class="font-mono" font-size="10.5" fill="#64748B">chat snippet · buried deadline</text>
+  </g>
+
+  <g class="card-float-a">
+    <rect x="44" y="184" width="266" height="48" rx="10" fill="#1D1D1B" stroke="#334155" stroke-dasharray="4 3"/>
+    <circle cx="62" cy="208" r="4" fill="#38BDF8"/>
+    <text x="76" y="204" class="font-mono" font-size="11.5" fill="#CBD5E1">study notes + ink sketch + check</text>
+    <text x="76" y="220" class="font-mono" font-size="10.5" fill="#64748B">canvas · fragments · reminders</text>
+  </g>
+
+  <!-- Center LuminaFlow Squircle Emblem -->
+  <circle cx="550" cy="142" r="76" fill="url(#sparkAura)" opacity="0.55"/>
+  <rect x="492" y="84" width="116" height="116" rx="28" fill="#1A1A1D" stroke="url(#prismGrad)" stroke-width="2"/>
+  <g class="ribbon-orbit">
+    <g transform="translate(500, 92)">
+      <path d="M 75 24.5 C 51 23 30 33 24.5 48 C 22 55 26 62 35.5 63.5 C 29 58 29.5 48.5 36.5 41.5 C 44.5 33.5 58 28.5 75 24.5 Z" fill="url(#ribbonTop)"/>
+      <g transform="rotate(180 50 50)">
+        <path d="M 75 24.5 C 51 23 30 33 24.5 48 C 22 55 26 62 35.5 63.5 C 29 58 29.5 48.5 36.5 41.5 C 44.5 33.5 58 28.5 75 24.5 Z" fill="url(#ribbonBottom)"/>
+      </g>
+    </g>
+  </g>
+  <g class="spark-core">
+    <path d="M 550 120 Q 552 140 572 142 Q 552 144 550 164 Q 548 144 528 142 Q 548 140 550 120 Z" fill="#FFFFFF"/>
+  </g>
+  <text x="550" y="222" text-anchor="middle" class="font-sans" font-size="13" font-weight="700" fill="#F8FAFC">Qwen 3.5 0.8B · Local AI</text>
+  <text x="550" y="238" text-anchor="middle" class="font-mono" font-size="10.5" fill="#94A3B8">llama.cpp Vulkan · 100% Private</text>
+
+  <!-- Right Structured Output Cards -->
+  <g class="card-float-b">
+    <rect x="790" y="64" width="266" height="48" rx="10" fill="#1B1B1A" stroke="#4F46E5" stroke-width="1.5"/>
+    <rect x="802" y="75" width="4" height="26" rx="2" fill="url(#prismGrad)"/>
+    <text x="816" y="84" class="font-sans" font-size="12" font-weight="600" fill="#F8FAFC">## Clean Outline &amp; Headings</text>
+    <text x="816" y="100" class="font-sans" font-size="10.5" fill="#94A3B8">TipTap rich blocks · Ctrl+Z undoable</text>
+  </g>
+
+  <g class="card-float-a">
+    <rect x="774" y="124" width="266" height="48" rx="10" fill="#1B1B1A" stroke="#22D3EE" stroke-width="1.5"/>
+    <rect x="786" y="135" width="4" height="26" rx="2" fill="#22D3EE"/>
+    <text x="800" y="144" class="font-sans" font-size="12" font-weight="600" fill="#F8FAFC">- [ ] Sync w/ Sam · Tomorrow 10am</text>
+    <text x="800" y="160" class="font-sans" font-size="10.5" fill="#94A3B8">1-click To-Do &amp; Kanban priority sync</text>
+  </g>
+
+  <g class="card-float-b">
+    <rect x="790" y="184" width="266" height="48" rx="10" fill="#1B1B1A" stroke="#38BDF8" stroke-width="1.5"/>
+    <rect x="802" y="195" width="4" height="26" rx="2" fill="#E0F2FE"/>
+    <text x="816" y="204" class="font-sans" font-size="12" font-weight="600" fill="#F8FAFC">Zero Cloud · Zero API Fees</text>
+    <text x="816" y="220" class="font-sans" font-size="10.5" fill="#94A3B8">SQLite + FTS5 local search &amp; ink</text>
+  </g>
+
+  <!-- Bottom Caption Bar -->
+  <line x1="60" y1="264" x2="1040" y2="264" stroke="#27272A" stroke-width="1"/>
+  <text x="550" y="290" text-anchor="middle" class="font-sans" font-size="13.5" font-weight="600" fill="#E2E8F0">
+    LuminaFlow — Illuminating raw thoughts and smoothly guiding them into structured plans
+  </text>
+</svg>

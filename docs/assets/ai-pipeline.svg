@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 260" width="1100" height="260" role="img" aria-label="LuminaFlow Fine-Tuning Pipeline: Adaption Labs dataset generation to Colab L4 QLoRA training to Q4_K_M GGUF local deployment">
+  <defs>
+    <linearGradient id="pipeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <pattern id="pipeGrid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94A3B8" opacity="0.12"/>
+    </pattern>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    @keyframes dashMove {
+      to { stroke-dashoffset: -32; }
+    }
+    @keyframes nodeGlow {
+      0%, 100% { stroke-opacity: 0.65; }
+      50% { stroke-opacity: 1; }
+    }
+    .pipe-line { stroke-dasharray: 6 10; animation: dashMove 1.4s linear infinite; }
+    .stage-box { animation: nodeGlow 3.2s ease-in-out infinite; }
+  </style>
+
+  <!-- Canvas -->
+  <rect x="2" y="2" width="1096" height="256" rx="18" fill="#141413" stroke="#2D2D2A" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1096" height="256" rx="18" fill="url(#pipeGrid)"/>
+
+  <text x="34" y="38" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">LuminaFlow AI Training &amp; Local Deployment Pipeline</text>
+  <text x="34" y="57" class="mono" font-size="10.5" fill="#94A3B8">Adaption Labs (Invent a Dataset) → Google Colab L4 GPU (Unsloth Qwen3.5-0.8B) → models/*.gguf</text>
+
+  <!-- Animated Connecting Arrows -->
+  <line x1="224" y1="146" x2="256" y2="146" stroke="#22D3EE" stroke-width="2.5" class="pipe-line"/>
+  <line x1="436" y1="146" x2="468" y2="146" stroke="#22D3EE" stroke-width="2.5" class="pipe-line"/>
+  <line x1="658" y1="146" x2="690" y2="146" stroke="#22D3EE" stroke-width="2.5" class="pipe-line"/>
+  <line x1="870" y1="146" x2="902" y2="146" stroke="#E0F2FE" stroke-width="2.5" class="pipe-line"/>
+
+  <!-- Stage 1 -->
+  <rect x="34" y="84" width="190" height="128" rx="12" fill="#1B1B1A" stroke="#4F46E5" stroke-width="1.5" class="stage-box"/>
+  <rect x="48" y="96" width="66" height="20" rx="10" fill="#312E81"/>
+  <text x="81" y="110" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#E0E7FF">STAGE 1</text>
+  <text x="48" y="138" class="sans" font-size="13" font-weight="700" fill="#F8FAFC">Adaption Labs</text>
+  <text x="48" y="156" class="mono" font-size="10" fill="#22D3EE">Invent a Dataset</text>
+  <text x="48" y="176" class="sans" font-size="10.5" fill="#94A3B8">Structures chaotic notes</text>
+  <text x="48" y="192" class="sans" font-size="10.5" fill="#94A3B8">into strict JSON schemas</text>
+
+  <!-- Stage 2 -->
+  <rect x="256" y="84" width="180" height="128" rx="12" fill="#1B1B1A" stroke="#6366F1" stroke-width="1.5" class="stage-box"/>
+  <rect x="270" y="96" width="66" height="20" rx="10" fill="#312E81"/>
+  <text x="303" y="110" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#E0E7FF">STAGE 2</text>
+  <text x="270" y="138" class="sans" font-size="13" font-weight="700" fill="#F8FAFC">JSONL Corpus</text>
+  <text x="270" y="156" class="mono" font-size="10" fill="#A5B4FC">350 pairs · 188 KB</text>
+  <text x="270" y="176" class="sans" font-size="10.5" fill="#94A3B8">1,060 tasks · 72 cats</text>
+  <text x="270" y="192" class="mono" font-size="9.5" fill="#64748B">enhanced_prompt/compl</text>
+
+  <!-- Stage 3 -->
+  <rect x="468" y="84" width="190" height="128" rx="12" fill="#1B1B1A" stroke="#22D3EE" stroke-width="1.5" class="stage-box"/>
+  <rect x="482" y="96" width="66" height="20" rx="10" fill="#164E63"/>
+  <text x="515" y="110" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#CFFAFE">STAGE 3</text>
+  <text x="482" y="138" class="sans" font-size="13" font-weight="700" fill="#F8FAFC">Colab L4 GPU</text>
+  <text x="482" y="156" class="mono" font-size="10" fill="#22D3EE">Unsloth Qwen3.5-0.8B</text>
+  <text x="482" y="176" class="sans" font-size="10.5" fill="#94A3B8">LoRA r=16 · SFTTrainer</text>
+  <text x="482" y="192" class="mono" font-size="9.5" fill="#64748B">3 epochs · adamw_8bit</text>
+
+  <!-- Stage 4 -->
+  <rect x="690" y="84" width="180" height="128" rx="12" fill="#1B1B1A" stroke="#38BDF8" stroke-width="1.5" class="stage-box"/>
+  <rect x="704" y="96" width="66" height="20" rx="10" fill="#0C4A6E"/>
+  <text x="737" y="110" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#E0F2FE">STAGE 4</text>
+  <text x="704" y="138" class="sans" font-size="13" font-weight="700" fill="#F8FAFC">GGUF Quantize</text>
+  <text x="704" y="156" class="mono" font-size="10" fill="#38BDF8">Q4_K_M · ~522 MB</text>
+  <text x="704" y="176" class="sans" font-size="10.5" fill="#94A3B8">Stored in models/ via</text>
+  <text x="704" y="192" class="mono" font-size="9.5" fill="#64748B">Git LFS + ai-manifest</text>
+
+  <!-- Stage 5 -->
+  <rect x="902" y="84" width="164" height="128" rx="12" fill="#182026" stroke="#E0F2FE" stroke-width="1.6" class="stage-box"/>
+  <rect x="916" y="96" width="66" height="20" rx="10" fill="#1E293B"/>
+  <text x="949" y="110" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#F8FAFC">STAGE 5</text>
+  <text x="916" y="138" class="sans" font-size="13" font-weight="700" fill="#FFFFFF">LuminaFlow App</text>
+  <text x="916" y="156" class="mono" font-size="10" fill="#22D3EE">llama-server Vulkan</text>
+  <text x="916" y="176" class="sans" font-size="10.5" fill="#CBD5E1">Prompts + Token Guard</text>
+  <text x="916" y="192" class="sans" font-size="10.5" fill="#CBD5E1">1-Click Note &amp; To-Do</text>
+
+  <!-- Bottom note -->
+  <text x="550" y="238" text-anchor="middle" class="mono" font-size="10.5" fill="#64748B">
+    Full dataset included in datasets/unstructured_notes_to_json.jsonl · Bundled model in models/Qwen3.5-0.8B-LuminaFlow-FT.gguf
+  </text>
+</svg>
